@@ -15,17 +15,11 @@ venv/
 .env
 # Ignore all video files
 *.mp4
-# Ignore processed and test video folders
-exercise_scripts/videos/*/processed_videos/*
-exercise_scripts/videos/*/processed_videos/.gitkeep
-exercise_scripts/videos/*/test_videos/*
-exercise_scripts/videos/*/test_videos/.gitkeep
 # Ignore ALL test images except one sample per folder
 exercise_scripts/images/weight_loss/test_images/*
 !exercise_scripts/images/weight_loss/test_images/test_squat_heels_raised.png
 exercise_scripts/images/weight_loss/processed_images/*
 !exercise_scripts/images/weight_loss/processed_images/test_squat_heels_raised_cg_res.png
-
 exercise_scripts/images/muscle_building/test_images/*
 !exercise_scripts/images/muscle_building/test_images/myimg.jpg
 exercise_scripts/images/muscle_building/processed_images/*
