@@ -6,6 +6,12 @@ Updates:
 - UI cards show the actual warning/error message when an issue occurs.
 - Bottom tip is kept on its own line and clipped safely if needed.
 - Front symmetry card is kept lower to reduce landmark overlap.
+- Elbow drift direction now determined by signed ratio + facing direction
+  (determine_side_facing / classify_drift_direction_by_signed_ratio)
+  instead of raw z-depth, for more reliable side-view results.
+- View detection (detect_view) improved: uses nose-outside-shoulder signal
+  and hip-width ratio in addition to shoulder-width and z-depth heuristics.
+- Front elbow flare thresholds relaxed: GOOD <= 0.30, MINOR <= 0.45.
 """
 import sys
 import math
@@ -33,8 +39,8 @@ ARM_UP_ANGLE = 30
 SPINE_MAX_LEAN = 12
 ELBOW_CENTER_RATIO = 0.12
 ELBOW_MINOR_RATIO = 0.25
-FRONT_FLARE_GOOD_RATIO = 0.20
-FRONT_FLARE_MINOR_RATIO = 0.35
+FRONT_FLARE_GOOD_RATIO = 0.30
+FRONT_FLARE_MINOR_RATIO = 0.45
 SYMMETRY_GOOD_DIFF = 10
 SYMMETRY_MINOR_DIFF = 20
 SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO = 0.16
@@ -72,6 +78,7 @@ def ensure_model_downloaded():
         urllib.request.urlretrieve(MODEL_URL, MODEL_FILE)
         print("Download complete.")
     return MODEL_FILE
+    
 def xy(p):
     return p[0], p[1]
 
@@ -151,12 +158,35 @@ def classify_drift_direction_by_z(elbow, shoulder, hip, front_depth_direction):
         direction = "forward" if elbow_closer else "backward"
     return direction, dz
 
-def classify_side_elbow(signed_ratio, elbow_angle, elbow, shoulder, hip, front_depth_direction):
+
+def determine_side_facing(points, side):
+    nose = points.get("nose")
+    shoulder = points.get(f"{side}_shoulder")
+
+    if nose is None or shoulder is None:
+        return "unknown"
+
+    return "right" if nose[0] > shoulder[0] else "left"
+
+
+def classify_drift_direction_by_signed_ratio(signed_ratio, facing):
+    # Side-view correction:
+    # If the person faces right, a negative signed_ratio means the elbow is in front.
+    # If the person faces left, a positive signed_ratio means the elbow is in front.
+    if facing == "right":
+        return "forward" if signed_ratio < 0 else "backward"
+
+    if facing == "left":
+        return "forward" if signed_ratio > 0 else "backward"
+
+    return "forward" if signed_ratio < 0 else "backward"
+
+
+def classify_side_elbow(signed_ratio, elbow_angle, elbow, shoulder, hip, side_facing):
     abs_ratio = abs(signed_ratio)
     magnitude = classify_drift_magnitude(abs_ratio)
-    direction, elbow_depth_offset = classify_drift_direction_by_z(
-        elbow, shoulder, hip, front_depth_direction
-    )
+    direction = classify_drift_direction_by_signed_ratio(signed_ratio, side_facing)
+    elbow_depth_offset = elbow[2] - ((shoulder[2] + hip[2]) / 2.0)
     is_down = elbow_angle >= ARM_DOWN_ANGLE
     is_up = elbow_angle <= ARM_UP_ANGLE
     phase = "DOWN" if is_down else ("UP" if is_up else "MID")
@@ -176,11 +206,29 @@ def classify_front_elbow_flare(elbow, shoulder, shoulder_width):
     elbow_outward_distance = abs(elbow[0] - shoulder[0])
     flare_ratio = elbow_outward_distance / shoulder_width
     if flare_ratio <= FRONT_FLARE_GOOD_RATIO:
-        return LEVEL_GOOD, "ELBOW CLOSE", COLOR_GOOD, "Elbow close to torso", flare_ratio
+        return (
+            LEVEL_GOOD,
+            "ELBOW CLOSE",
+            COLOR_GOOD,
+            "Elbow close to torso",
+            flare_ratio,
+        )
     if flare_ratio <= FRONT_FLARE_MINOR_RATIO:
-        return LEVEL_WARNING, "SLIGHT FLARE", COLOR_WARN, "Tuck elbow in slightly", flare_ratio
-    return LEVEL_ERROR, "ELBOW FLARED", COLOR_BAD, "Keep elbow close to torso", flare_ratio
+        return (
+            LEVEL_WARNING,
+            "SLIGHT FLARE",
+            COLOR_WARN,
+            "Keep elbow closer to torso",
+            flare_ratio,
+        )
 
+    return (
+        LEVEL_ERROR,
+        "ELBOW FLARED",
+        COLOR_BAD,
+        "Keep elbow close to torso",
+        flare_ratio,
+    )
 def classify_symmetry(left_angle, right_angle):
     diff = abs(left_angle - right_angle)
     if diff <= SYMMETRY_GOOD_DIFF:
@@ -193,26 +241,71 @@ def detect_view(points):
     required = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
     if not all(k in points for k in required):
         return "unknown", 0.0
+
     left_shoulder = points["left_shoulder"]
     right_shoulder = points["right_shoulder"]
     left_hip = points["left_hip"]
     right_hip = points["right_hip"]
+
     shoulder_width_px = abs(left_shoulder[0] - right_shoulder[0])
+    hip_width_px = abs(left_hip[0] - right_hip[0])
+
     shoulder_center = midpoint(left_shoulder, right_shoulder)
     hip_center = midpoint(left_hip, right_hip)
+
     torso_height_px = abs(shoulder_center[1] - hip_center[1])
     width_ratio = shoulder_width_px / (torso_height_px + 1e-9)
+    hip_width_ratio = hip_width_px / (shoulder_width_px + 1e-9)
+
     shoulder_z_diff = abs(left_shoulder[2] - right_shoulder[2])
     hip_z_diff = abs(left_hip[2] - right_hip[2])
     avg_z_diff = (shoulder_z_diff + hip_z_diff) / 2.0
-    if avg_z_diff >= SIDE_DEPTH_MIN_Z_DIFF:
-        return "side", width_ratio
-    if width_ratio >= FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO and avg_z_diff <= FRONT_DEPTH_MAX_Z_DIFF:
-        return "front", width_ratio
-    if width_ratio <= SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO:
-        return "side", width_ratio
-    return "three_quarter", width_ratio
 
+    # Side-view protection:
+    # In a true side view, the face/nose often moves outside the horizontal
+    # shoulder range. This fixes cases where shoulder width looks wide enough
+    # for front view, but the person is actually turned sideways.
+    nose = points.get("nose")
+    nose_side_offset = 0.0
+
+    if nose is not None:
+        min_sh_x = min(left_shoulder[0], right_shoulder[0])
+        max_sh_x = max(left_shoulder[0], right_shoulder[0])
+
+        if nose[0] < min_sh_x:
+            nose_side_offset = min_sh_x - nose[0]
+        elif nose[0] > max_sh_x:
+            nose_side_offset = nose[0] - max_sh_x
+
+    nose_outside_shoulders_ratio = nose_side_offset / (shoulder_width_px + 1e-9)
+    side_head_signal = nose_outside_shoulders_ratio > 0.18
+
+    # Front view:
+    # Shoulders should be wide, hips should also have visible width,
+    # and the head should not be outside the shoulder range.
+    strong_front = (
+        width_ratio >= FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO
+        and hip_width_ratio >= 0.35
+        and not side_head_signal
+    )
+
+    # Side view:
+    # Shoulders/hips overlap, hips are too narrow, head is outside shoulder range,
+    # or depth difference is high while front-view evidence is weak.
+    strong_side = (
+        side_head_signal
+        or width_ratio <= SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO
+        or hip_width_ratio <= 0.25
+        or (avg_z_diff >= SIDE_DEPTH_MIN_Z_DIFF and not strong_front)
+    )
+
+    if strong_side:
+        return "side", width_ratio
+
+    if strong_front:
+        return "front", width_ratio
+
+    return "three_quarter", width_ratio
 
 def get_body_points(image_bgr, model_path):
     height, width = image_bgr.shape[:2]
@@ -258,9 +351,9 @@ def check_side_view(points, side):
     spine_angle = spine_lean_angle(hip, shoulder)
     signed_ratio = signed_elbow_position(elbow, shoulder, hip)
     torso_length = math.hypot(shoulder[0] - hip[0], shoulder[1] - hip[1])
-    front_depth_direction = get_front_depth_direction(points, side)
+    side_facing = determine_side_facing(points, side)
     elbow_level, elbow_status, elbow_color, elbow_tip, elbow_depth_offset = classify_side_elbow(
-        signed_ratio, elbow_angle, elbow, shoulder, hip, front_depth_direction
+        signed_ratio, elbow_angle, elbow, shoulder, hip, side_facing
     )
     spine_level, spine_status, spine_color, spine_tip = classify_spine(spine_angle)
     return {
@@ -274,7 +367,7 @@ def check_side_view(points, side):
         "spine_angle": spine_angle,
         "torso_length": torso_length,
         "signed_ratio": signed_ratio,
-        "front_depth_direction": front_depth_direction,
+        "side_facing": side_facing,
         "elbow_depth_offset": elbow_depth_offset,
         "elbow_level": elbow_level,
         "elbow_status": elbow_status,

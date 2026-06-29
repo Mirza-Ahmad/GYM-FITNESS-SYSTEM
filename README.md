@@ -84,14 +84,14 @@ d:/TRU Motion Project/
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
 
 #### exercise_scripts/muscle_building/bicep_curl.py
-- **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using shoulder-width ratio and MediaPipe z-depth (`detect_view`), then applies the appropriate validation pipeline.
+- **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using a multi-signal heuristic in `detect_view`: shoulder-width ratio, hip-width ratio, nose-outside-shoulder offset, and MediaPipe z-depth.
 - **Math Helpers**: Computes elbow angles (`angle_between_three_points`), spine lean (`spine_lean_angle`), and signed elbow-to-torso drift ratios (`signed_elbow_position`).
-- **Side View Validation (`check_side_view`)**: Checks elbow forward/backward drift (via z-depth), spine lean angle, and arm phase (UP / MID / DOWN) for the visible arm.
-- **Front View Validation (`check_front_view`)**: Checks elbow outward flare relative to shoulder width (`classify_front_elbow_flare`) and spine lean for both left and right arms independently.
+- **Side View Validation (`check_side_view`)**: Checks elbow forward/backward drift using facing-direction-aware signed ratio, spine lean angle, and arm phase (UP / MID / DOWN) for the visible arm.
+- **Front View Validation (`check_front_view`)**: Checks elbow outward flare relative to shoulder width (`classify_front_elbow_flare`, thresholds: GOOD ≤ 0.30, WARNING ≤ 0.45) and spine lean for both left and right arms independently.
 - **Front Symmetry Check (`check_front_symmetry`)**: Compares left and right elbow angles to detect arm asymmetry and flags if they are uneven (`BALANCED` / `SLIGHT UNEVEN` / `UNEVEN`).
-- **Elbow Drift Classification**: Detects elbow drift using z-depth from MediaPipe (`classify_drift_direction_by_z`) to determine forward/backward movement without relying on camera-facing left/right.
+- **Facing-Direction Elbow Drift (`determine_side_facing`, `classify_drift_direction_by_signed_ratio`)**: Determines which way the person faces (left or right) by comparing nose vs. shoulder X positions, then maps the signed elbow ratio to a forward/backward drift direction. Replaces the earlier raw z-depth approach for more reliable side-view results.
 - **Spine Alignment Check**: Flags upright vs. leaning posture using the torso-to-vertical angle.
-- **UI Cards with Contextual Messages**: Status cards (`draw_status_card`) now display the actual warning or error message when an issue occurs, rather than a generic label. The bottom tip line is generated contextually based on the active issue (e.g., elbow backward → "Bring elbow forward and keep it close to torso.").
+- **UI Cards with Contextual Messages**: Status cards (`draw_status_card`) display the actual warning or error message when an issue occurs, rather than a generic label. The bottom tip line is generated contextually based on the active issue.
 - **Auto Model Download**: Automatically downloads `pose_landmarker_full.task` if not present in `exercise_scripts/models/`.
 - **Entry Point (`main`)**: Accepts an image path as CLI argument, runs left and right arm analysis for the detected view, prints a structured console report, and saves an annotated output image to `exercise_scripts/images/muscle_building/processed_images/`.
 
@@ -196,6 +196,9 @@ The progress and current status of system features are summarized below:
 - [x] **Bicep Curl Front View Validation**: Elbow outward flare detection relative to shoulder width (`classify_front_elbow_flare`) and spine lean checks for both arms independently in front view.
 - [x] **Bicep Curl Front Symmetry Check**: Left vs. right elbow angle comparison (`check_front_symmetry`) to detect and flag asymmetric curls (`BALANCED` / `SLIGHT UNEVEN` / `UNEVEN`).
 - [x] **Contextual UI Cards & Bottom Tips**: Status cards display the actual warning/error message on issue, and the bottom tip line is generated contextually per the active issue type (e.g., backward elbow → "Bring elbow forward and keep it close to torso.").
+- [x] **Facing-Direction Elbow Drift Detection**: Side-view elbow drift now determined using `determine_side_facing` (nose vs. shoulder X position) and `classify_drift_direction_by_signed_ratio` (signed ratio mapped to forward/backward based on which way the person faces). Replaces the earlier raw z-depth approach.
+- [x] **Improved View Detection Heuristics**: `detect_view` upgraded to use nose-outside-shoulder signal, hip-width ratio, and combined strong-front/strong-side conditions for significantly more accurate side vs. front view classification.
+- [x] **Relaxed Front Elbow Flare Thresholds**: `FRONT_FLARE_GOOD_RATIO` increased from 0.20 → 0.30 and `FRONT_FLARE_MINOR_RATIO` from 0.35 → 0.45 to reduce false positives on wider natural elbow positions.
 - [ ] **Bodyweight Squat Heel-Lift Refinements**: Further improvements necessary for the heel-lift detection algorithm to enhance accuracy at varying depths. *(Pending)*
 - [ ] **Bicep Curl Webcam / Video Mode**: Live webcam or video file support for the bicep curl analyzer. *(Pending)*
 - [ ] **Rep Counting for Bicep Curl**: Automated repetition counting integrated into the bicep curl engine. *(Pending)*
@@ -213,6 +216,6 @@ Developers must strictly adhere to the following rules during modification and e
    - Use **image coordinates** (normalized 2D) solely for skeleton rendering and visual layouts.
 4. **Database Connection Management**: Use the database dependency generator `get_db` to ensure that connections are automatically closed and cleaned up in routers.
 5. **Standardized Response Envelopes**: All custom handler responses must return JSONs matching the unified status keys (`status`, `code`, `message`, `errors`).
-6. **Z-Depth for Elbow Drift**: In the bicep curl analyzer, always use MediaPipe z-depth to determine forward/backward elbow drift. Do not rely on camera-facing left/right geometry, as it is unreliable across different camera angles.
+6. **Elbow Drift Direction (Side View)**: In the bicep curl analyzer, determine forward/backward elbow drift using `determine_side_facing` and `classify_drift_direction_by_signed_ratio`. Do not use raw z-depth alone (`classify_drift_direction_by_z`) for elbow direction — it is less reliable across varying camera distances. Z-depth is still used as one of multiple signals in `detect_view`.
 7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`muscle_building/` or `weight_loss/`). Do not place analyzer scripts in the project root.
 8. **View Detection Consistency**: In the bicep curl analyzer, always use `detect_view` to classify the camera angle before running form checks. Never hard-code a single view — side and front validations use different metrics and must not be mixed.
