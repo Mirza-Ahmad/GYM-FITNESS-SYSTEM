@@ -12,7 +12,7 @@ The project is organized into three primary components:
 
 1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
 2. **`exercise_scripts/weight_loss/`**: Computer vision engines for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
-3. **`exercise_scripts/muscle_building/`**: Computer vision engines for muscle-building exercises (e.g., bicep curl analysis). Provides real-time posture feedback, elbow drift detection, and spine alignment checks.
+3. **`exercise_scripts/muscle_building/`**: Computer vision engines for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
 
 ---
 
@@ -37,7 +37,7 @@ d:/TRU Motion Project/
 │   │   └── weight_loss/
 │   ├── muscle_building/               # Muscle-building exercise scripts
 │   │   ├── __init__.py
-│   │   └── bicep_curl.py              # Bicep curl form checker & rep analyzer
+│   │   └── bicep_curl.py              # Bicep curl form checker (side & front view)
 │   └── weight_loss/                   # Weight-loss exercise scripts
 │       ├── __init__.py
 │       └── squat_analyzer.py          # Core squat tracking and visual analysis engine
@@ -84,12 +84,16 @@ d:/TRU Motion Project/
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
 
 #### exercise_scripts/muscle_building/bicep_curl.py
+- **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using shoulder-width ratio and MediaPipe z-depth (`detect_view`), then applies the appropriate validation pipeline.
 - **Math Helpers**: Computes elbow angles (`angle_between_three_points`), spine lean (`spine_lean_angle`), and signed elbow-to-torso drift ratios (`signed_elbow_position`).
+- **Side View Validation (`check_side_view`)**: Checks elbow forward/backward drift (via z-depth), spine lean angle, and arm phase (UP / MID / DOWN) for the visible arm.
+- **Front View Validation (`check_front_view`)**: Checks elbow outward flare relative to shoulder width (`classify_front_elbow_flare`) and spine lean for both left and right arms independently.
+- **Front Symmetry Check (`check_front_symmetry`)**: Compares left and right elbow angles to detect arm asymmetry and flags if they are uneven (`BALANCED` / `SLIGHT UNEVEN` / `UNEVEN`).
 - **Elbow Drift Classification**: Detects elbow drift using z-depth from MediaPipe (`classify_drift_direction_by_z`) to determine forward/backward movement without relying on camera-facing left/right.
 - **Spine Alignment Check**: Flags upright vs. leaning posture using the torso-to-vertical angle.
-- **Visual Overlay (`draw_result`)**: Annotates the frame with colored skeleton bones, joint circles, and a floating HUD displaying form feedback per side.
+- **UI Cards with Contextual Messages**: Status cards (`draw_status_card`) now display the actual warning or error message when an issue occurs, rather than a generic label. The bottom tip line is generated contextually based on the active issue (e.g., elbow backward → "Bring elbow forward and keep it close to torso.").
 - **Auto Model Download**: Automatically downloads `pose_landmarker_full.task` if not present in `exercise_scripts/models/`.
-- **Entry Point (`main`)**: Accepts an image path as CLI argument, runs both left and right side analysis, and saves an annotated output image to `exercise_scripts/images/muscle_building/processed_images/`.
+- **Entry Point (`main`)**: Accepts an image path as CLI argument, runs left and right arm analysis for the detected view, prints a structured console report, and saves an annotated output image to `exercise_scripts/images/muscle_building/processed_images/`.
 
 #### exercise_scripts/weight_loss/squat_analyzer.py
 - **Math Helpers**: Computes angles at joints (`angle_at_vertex`), vertical deviations (`angle_from_vertical_3d`), and heel elevation ratios (`heel_rise_signal`, `heel_flatness_signal`).
@@ -188,6 +192,10 @@ The progress and current status of system features are summarized below:
 - [x] **Crossover & View Alignment Checks**: Frontal view angle warning and toe location correction.
 - [x] **Exercise Script Organization**: Scripts restructured into `muscle_building/` and `weight_loss/` categories under `exercise_scripts/`.
 - [x] **Bicep Curl Form Analyzer**: Static image analysis with elbow drift detection (forward/backward via z-depth), spine lean check, and annotated visual output.
+- [x] **Bicep Curl Dual-View Detection**: Automatic side vs. front view classification using shoulder-width ratio and MediaPipe z-depth (`detect_view`), with view-appropriate validation pipelines applied per detection.
+- [x] **Bicep Curl Front View Validation**: Elbow outward flare detection relative to shoulder width (`classify_front_elbow_flare`) and spine lean checks for both arms independently in front view.
+- [x] **Bicep Curl Front Symmetry Check**: Left vs. right elbow angle comparison (`check_front_symmetry`) to detect and flag asymmetric curls (`BALANCED` / `SLIGHT UNEVEN` / `UNEVEN`).
+- [x] **Contextual UI Cards & Bottom Tips**: Status cards display the actual warning/error message on issue, and the bottom tip line is generated contextually per the active issue type (e.g., backward elbow → "Bring elbow forward and keep it close to torso.").
 - [ ] **Bodyweight Squat Heel-Lift Refinements**: Further improvements necessary for the heel-lift detection algorithm to enhance accuracy at varying depths. *(Pending)*
 - [ ] **Bicep Curl Webcam / Video Mode**: Live webcam or video file support for the bicep curl analyzer. *(Pending)*
 - [ ] **Rep Counting for Bicep Curl**: Automated repetition counting integrated into the bicep curl engine. *(Pending)*
@@ -207,3 +215,4 @@ Developers must strictly adhere to the following rules during modification and e
 5. **Standardized Response Envelopes**: All custom handler responses must return JSONs matching the unified status keys (`status`, `code`, `message`, `errors`).
 6. **Z-Depth for Elbow Drift**: In the bicep curl analyzer, always use MediaPipe z-depth to determine forward/backward elbow drift. Do not rely on camera-facing left/right geometry, as it is unreliable across different camera angles.
 7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`muscle_building/` or `weight_loss/`). Do not place analyzer scripts in the project root.
+8. **View Detection Consistency**: In the bicep curl analyzer, always use `detect_view` to classify the camera angle before running form checks. Never hard-code a single view — side and front validations use different metrics and must not be mixed.
