@@ -11,7 +11,7 @@ Updates:
   instead of raw z-depth, for more reliable side-view results.
 - View detection (detect_view) improved: uses nose-outside-shoulder signal
   and hip-width ratio in addition to shoulder-width and z-depth heuristics.
-- Front elbow flare thresholds relaxed: GOOD <= 0.30, MINOR <= 0.45.
+- Front elbow flare thresholds relaxed: GOOD <= 0.25, MINOR <= 0.30.
 """
 import sys
 import math
@@ -31,16 +31,16 @@ MUSCLE_BUILDING_PROCESSED_IMAGES = os.path.join(
     MUSCLE_BUILDING_IMAGES_DIR, "processed_images"
 )
 def ensure_directories():
-    for d in [MODELS_DIR, MUSCLE_BUILDING_TEST_IMAGES, MUSCLE_BUILDING_PROCESSED_IMAGES]:
-        os.makedirs(d, exist_ok=True)
+ for d in [MODELS_DIR, MUSCLE_BUILDING_TEST_IMAGES, MUSCLE_BUILDING_PROCESSED_IMAGES]:
+  os.makedirs(d, exist_ok=True)
 ensure_directories()
 ARM_DOWN_ANGLE = 160
 ARM_UP_ANGLE = 30
 SPINE_MAX_LEAN = 12
 ELBOW_CENTER_RATIO = 0.12
 ELBOW_MINOR_RATIO = 0.25
-FRONT_FLARE_GOOD_RATIO = 0.30
-FRONT_FLARE_MINOR_RATIO = 0.45
+FRONT_FLARE_GOOD_RATIO = 0.25
+FRONT_FLARE_MINOR_RATIO = 0.25
 SYMMETRY_GOOD_DIFF = 10
 SYMMETRY_MINOR_DIFF = 20
 SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO = 0.16
@@ -158,16 +158,12 @@ def classify_drift_direction_by_z(elbow, shoulder, hip, front_depth_direction):
         direction = "forward" if elbow_closer else "backward"
     return direction, dz
 
-
 def determine_side_facing(points, side):
     nose = points.get("nose")
     shoulder = points.get(f"{side}_shoulder")
-
     if nose is None or shoulder is None:
         return "unknown"
-
     return "right" if nose[0] > shoulder[0] else "left"
-
 
 def classify_drift_direction_by_signed_ratio(signed_ratio, facing):
     # Side-view correction:
@@ -175,12 +171,9 @@ def classify_drift_direction_by_signed_ratio(signed_ratio, facing):
     # If the person faces left, a positive signed_ratio means the elbow is in front.
     if facing == "right":
         return "forward" if signed_ratio < 0 else "backward"
-
     if facing == "left":
         return "forward" if signed_ratio > 0 else "backward"
-
     return "forward" if signed_ratio < 0 else "backward"
-
 
 def classify_side_elbow(signed_ratio, elbow_angle, elbow, shoulder, hip, side_facing):
     abs_ratio = abs(signed_ratio)
@@ -221,7 +214,6 @@ def classify_front_elbow_flare(elbow, shoulder, shoulder_width):
             "Keep elbow closer to torso",
             flare_ratio,
         )
-
     return (
         LEVEL_ERROR,
         "ELBOW FLARED",
@@ -471,6 +463,7 @@ def level_rank(level):
         return 1
     return 0
 
+
 def level_color(level):
     if level == LEVEL_ERROR:
         return COLOR_BAD
@@ -490,7 +483,11 @@ def level_text(level):
         return "INFO"
     return "GOOD"
 
+
 def fit_text_to_width(text, max_width, scale, thick):
+    if text is None:
+        return ""
+    text = str(text)
     if max_width <= 0:
         return ""
     if cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0] <= max_width:
@@ -503,42 +500,78 @@ def fit_text_to_width(text, max_width, scale, thick):
         clipped = clipped[:-3]
     return "..."
 
-def blend_box(image, x, y, w, h, alpha=0.65, radius=0):
+
+def wrap_text_to_width(text, max_width, scale, thick):
+    """Wrap long UI text onto multiple lines instead of clipping it."""
+    if text is None:
+        return []
+
+    text = str(text).strip()
+    if not text:
+        return []
+
+    if max_width <= 0:
+        return [text]
+
+    words = text.split()
+    lines = []
+    current = ""
+
+    for word in words:
+        candidate = word if not current else current + " " + word
+        candidate_w = cv2.getTextSize(candidate, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0]
+
+        if candidate_w <= max_width:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            # If a single token is too long, fall back to safe clipping for that token.
+            if cv2.getTextSize(word, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0] > max_width:
+                lines.append(fit_text_to_width(word, max_width, scale, thick))
+                current = ""
+            else:
+                current = word
+
+    if current:
+        lines.append(current)
+
+    return lines
+
+
+def blend_box(image, x, y, w, h, alpha=0.65, border=True):
+    img_h, img_w = image.shape[:2]
+    x = int(max(0, min(x, img_w - 1)))
+    y = int(max(0, min(y, img_h - 1)))
+    w = int(max(1, min(w, img_w - x)))
+    h = int(max(1, min(h, img_h - y)))
     overlay = image.copy()
-    cv2.rectangle(overlay, (x, y), (x + w, y + h), (18, 18, 18), -1, cv2.LINE_AA)
+    cv2.rectangle(overlay, (x, y), (x + w, y + h), (15, 15, 15), -1, cv2.LINE_AA)
     cv2.addWeighted(overlay, alpha, image, 1 - alpha, 0, image)
-    cv2.rectangle(image, (x, y), (x + w, y + h), (90, 90, 90), 1, cv2.LINE_AA)
+    if border:
+        cv2.rectangle(image, (x, y), (x + w, y + h), (95, 95, 95), 1, cv2.LINE_AA)
+
 
 def put_text(image, text, org, scale, color, thick=2):
     x, y = org
+    text = str(text)
     cv2.putText(
-        image,
-        text,
-        (x + 1, y + 1),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        scale,
-        COLOR_TEXT_SHADOW,
-        thick + 1,
-        cv2.LINE_AA,
+        image, text, (x + 1, y + 1), cv2.FONT_HERSHEY_SIMPLEX,
+        scale, COLOR_TEXT_SHADOW, thick + 1, cv2.LINE_AA
     )
     cv2.putText(
-        image,
-        text,
-        (x, y),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        scale,
-        color,
-        thick,
-        cv2.LINE_AA,
+        image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+        scale, color, thick, cv2.LINE_AA
     )
+
 
 def draw_title_pill(image, title, anchor="top_left"):
     img_h, img_w = image.shape[:2]
-    S = max(img_h, img_w) / 900.0
-    scale = max(0.65, 0.8 * S)
-    thick = max(2, int(2 * S))
-    pad_x = int(18 * S)
-    pad_y = int(14 * S)
+    S = max(img_h, img_w) / 1100.0
+    scale = max(0.70, 0.95 * S)
+    thick = max(2, int(3 * S))
+    pad_x = int(22 * S)
+    pad_y = int(17 * S)
     (tw, th), _ = cv2.getTextSize(title, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
     w = tw + pad_x * 2
     h = th + pad_y * 2
@@ -547,144 +580,164 @@ def draw_title_pill(image, title, anchor="top_left"):
     blend_box(image, x, y, w, h, alpha=0.72)
     put_text(image, title, (x + pad_x, y + pad_y + th), scale, COLOR_TEXT, thick)
 
-def draw_status_card(image, title, level, main_text, sub_text=None, anchor="top_left", y_offset=90):
+
+def _text_width(text, scale, thick):
+    return cv2.getTextSize(str(text), cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0]
+
+
+def draw_status_header(image, x, y, title, level, scale, thick, dot_r):
+    color = level_color(level)
+    put_text(image, title, (x, y), scale, COLOR_TEXT, thick)
+    cv2.circle(image, (x + dot_r, y + int(34 * scale)), dot_r, color, -1, cv2.LINE_AA)
+    put_text(image, level_text(level), (x + dot_r * 3, y + int(40 * scale)), scale, color, thick)
+
+
+def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width=None):
+    """
+    Detailed UI card like the reference image.
+    Long body lines are wrapped instead of clipped, so MID-REP, STRAIGHT,
+    tips, and symmetry messages stay visible.
+    """
     img_h, img_w = image.shape[:2]
-    S = max(img_h, img_w) / 900.0
-    title_scale = max(0.45, 0.58 * S)
-    status_scale = max(0.45, 0.58 * S)
-    sub_scale = max(0.36, 0.44 * S)
+    S = max(img_h, img_w) / 1100.0
+
+    title_scale = max(0.45, 0.62 * S)
+    body_scale = max(0.34, 0.46 * S)
+    small_scale = max(0.30, 0.38 * S)
     thick = max(1, int(2 * S))
-    pad = int(16 * S)
-    line_gap = int(30 * S)
+    pad = max(10, int(18 * S))
+    line_h = max(23, int(30 * S))
     dot_r = max(6, int(8 * S))
-    sub_lines = sub_text if isinstance(sub_text, list) else ([sub_text] if sub_text else [])
-    lines = [title, main_text] + sub_lines
-    max_w = 0
-    for i, t in enumerate(lines):
-        sc = title_scale if i == 0 else status_scale if i == 1 else sub_scale
-        max_w = max(max_w, cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, sc, thick)[0][0])
-    w = max_w + pad * 2 + int(35 * S)
-    h = pad * 2 + line_gap * len(lines)
-    bottom_bar_h = int(95 * S)
+    bottom_bar_h = max(70, int(95 * S))
+
+    clean_lines = []
+    for line in lines:
+        if isinstance(line, (list, tuple)):
+            clean_lines.append(" ".join(map(str, line)))
+        elif line is not None:
+            clean_lines.append(str(line))
+
+    if width is None:
+        max_w = _text_width(title, title_scale, thick)
+        max_w = max(max_w, _text_width(level_text(level), title_scale, thick) + dot_r * 3)
+        for ln in clean_lines:
+            max_w = max(max_w, _text_width(ln, body_scale, thick))
+        w = max_w + pad * 2
+    else:
+        w = int(width)
+
+    # Keep cards wide enough to avoid unnecessary wrapping, but inside the image.
+    w = max(w, int(img_w * 0.24))
+    w = min(w, img_w - 10)
+    max_text_w = max(10, w - pad * 2)
+
+    wrapped_lines = []
+    for ln in clean_lines:
+        # Use smaller scale for technical/debug lines to keep them readable.
+        scale_for_wrap = small_scale if ln.startswith("(") else body_scale
+        parts = wrap_text_to_width(ln, max_text_w, scale_for_wrap, thick)
+        for part in parts:
+            wrapped_lines.append((part, scale_for_wrap))
+
+    header_h = line_h * 2
+    h = pad * 2 + header_h + line_h * len(wrapped_lines)
+
     if anchor == "top_right":
-        x = img_w - w - 20
+        x = img_w - w - 18
         y = y_offset
     elif anchor == "bottom_left":
-        x = 20
-        y = img_h - bottom_bar_h - h - 20
+        x = 18
+        y = img_h - bottom_bar_h - h - 18
     elif anchor == "bottom_center":
         x = img_w // 2 - w // 2
-        y = img_h - bottom_bar_h - h - 20
-        y = max(int(img_h * 0.68), y)
+        y = img_h - bottom_bar_h - h - 18
     elif anchor == "bottom_right":
-        x = img_w - w - 20
-        y = img_h - bottom_bar_h - h - 20
+        x = img_w - w - 18
+        y = img_h - bottom_bar_h - h - 18
     else:
-        x = 20
+        x = 18
         y = y_offset
-    y = max(5, min(y, img_h - bottom_bar_h - h - 5))
+
+    if anchor == "bottom_center":
+        y = max(int(img_h * 0.58), y)
+
     x = max(5, min(x, img_w - w - 5))
-    blend_box(image, x, y, w, h, alpha=0.66)
-    color = level_color(level)
-    put_text(
-        image,
-        title,
-        (x + pad, y + pad + int(18 * S)),
-        title_scale,
-        COLOR_TEXT,
-        thick,
-    )
-    cy = y + pad + line_gap + int(5 * S)
-    cv2.circle(
-        image,
-        (x + pad + dot_r, cy - int(8 * S)),
-        dot_r,
-        color,
-        -1,
-        cv2.LINE_AA,
-    )
-    put_text(
-        image,
-        main_text,
-        (x + pad + int(28 * S), cy),
-        status_scale,
-        color,
-        thick,
-    )
-    max_text_width = w - pad * 2
-    for j, st in enumerate(sub_lines):
-        fitted = fit_text_to_width(st, max_text_width, sub_scale, thick)
-        put_text(
-            image,
-            fitted,
-            (x + pad, y + pad + line_gap * (j + 3) - int(8 * S)),
-            sub_scale,
-            COLOR_TEXT,
-            thick,
-        )
+    y = max(5, min(y, img_h - bottom_bar_h - h - 5))
+
+    blend_box(image, x, y, w, h, alpha=0.67)
+
+    tx = x + pad
+    ty = y + pad + int(18 * S)
+    draw_status_header(image, tx, ty, title, level, title_scale, thick, dot_r)
+
+    body_y = y + pad + header_h + int(10 * S)
+    for i, (ln, sc) in enumerate(wrapped_lines):
+        put_text(image, ln, (tx, body_y + i * line_h), sc, COLOR_TEXT, thick)
+
+def draw_status_card(image, title, level, main_text, sub_text=None, anchor="top_left", y_offset=90):
+    # Backward-compatible wrapper for any existing calls.
+    lines = []
+    if sub_text:
+        lines = sub_text if isinstance(sub_text, list) else [sub_text]
+    draw_panel(image, title, level, [main_text] + lines, anchor=anchor, y_offset=y_offset)
+
+
 def draw_bottom_legend(image, tip):
     img_h, img_w = image.shape[:2]
-    S = max(img_h, img_w) / 900.0
-    bar_h = int(95 * S)
+    S = max(img_h, img_w) / 1100.0
+
+    bar_h = max(70, int(95 * S))
     y = img_h - bar_h
+
     overlay = image.copy()
-    cv2.rectangle(overlay, (0, y), (img_w, img_h), (15, 15, 15), -1)
-    cv2.addWeighted(overlay, 0.78, image, 0.22, 0, image)
-    scale = max(0.36, 0.45 * S)
+    cv2.rectangle(overlay, (0, y), (img_w, img_h), (12, 12, 12), -1)
+    cv2.addWeighted(overlay, 0.80, image, 0.20, 0, image)
+
+    scale = max(0.38, 0.50 * S)
     thick = max(1, int(2 * S))
-    legend_y = y + int(35 * S)
-    tip_y = y + int(70 * S)
-    x = int(65 * S)
-    items = [
-        (COLOR_GOOD, "GOOD"),
-        (COLOR_WARN, "WARNING"),
-        (COLOR_BAD, "ERROR"),
-    ]
-    for color, label in items:
-        cv2.circle(
-            image,
-            (x, legend_y - int(6 * S)),
-            max(6, int(8 * S)),
-            color,
-            -1,
-            cv2.LINE_AA,
-        )
-        put_text(
-            image,
-            label,
-            (x + int(24 * S), legend_y),
-            scale,
-            COLOR_TEXT,
-            thick,
-        )
-        x += int(165 * S)
+    legend_y = y + int(bar_h * 0.42)
+    tip_y = y + int(bar_h * 0.78)
+
+    x = int(70 * S)
+    for color, label in [(COLOR_GOOD, "GOOD"), (COLOR_WARN, "WARNING"), (COLOR_BAD, "ERROR")]:
+        cv2.circle(image, (x, legend_y - int(7 * S)), max(7, int(9 * S)), color, -1, cv2.LINE_AA)
+        put_text(image, label, (x + int(28 * S), legend_y), scale, COLOR_TEXT, thick)
+        x += int(185 * S)
+
     prefix = "TIP:"
-    tip_x = int(65 * S)
+    tip_x = int(70 * S)
     put_text(image, prefix, (tip_x, tip_y), scale, COLOR_GOOD, thick)
-    prefix_w = cv2.getTextSize(prefix, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0]
-    text_x = tip_x + prefix_w + int(16 * S)
+    prefix_w = _text_width(prefix, scale, thick)
+    text_x = tip_x + prefix_w + int(18 * S)
     max_width = img_w - text_x - int(25 * S)
-    clipped_tip = fit_text_to_width(tip, max_width, scale, thick)
-    put_text(image, clipped_tip, (text_x, tip_y), scale, COLOR_TEXT, thick)
+    put_text(image, fit_text_to_width(tip, max_width, scale, thick), (text_x, tip_y), scale, COLOR_TEXT, thick)
+
 
 def draw_pose_only(image, result):
     if result is None:
         return
+
     img_h, img_w = image.shape[:2]
-    S = max(img_h, img_w) / 600.0
-    line_thick = max(2, int(4 * S))
+    S = max(img_h, img_w) / 800.0
+    line_thick = max(3, int(5 * S))
     torso_thick = max(2, int(3 * S))
     drop_thick = max(1, int(2 * S))
-    joint_r = max(5, int(9 * S))
-    elbow_r = max(7, int(13 * S))
-    outline = max(1, int(2 * S))
+    joint_r = max(7, int(10 * S))
+    elbow_r = max(10, int(15 * S))
+    outline = max(2, int(3 * S))
+
     shoulder = tuple(map(int, xy(result["shoulder"])))
     elbow = tuple(map(int, xy(result["elbow"])))
     wrist = tuple(map(int, xy(result["wrist"])))
     hip = tuple(map(int, xy(result["hip"])))
-    cv2.line(image, shoulder, hip, COLOR_TORSO, torso_thick, cv2.LINE_AA)
-    cv2.line(image, shoulder, elbow, COLOR_BONE, line_thick, cv2.LINE_AA)
-    cv2.line(image, elbow, wrist, COLOR_BONE, line_thick, cv2.LINE_AA)
+
+    arm_color = (255, 190, 80)
+    torso_color = (255, 255, 255)
+
+    cv2.line(image, shoulder, hip, torso_color, torso_thick, cv2.LINE_AA)
+    cv2.line(image, shoulder, elbow, arm_color, line_thick, cv2.LINE_AA)
+    cv2.line(image, elbow, wrist, arm_color, line_thick, cv2.LINE_AA)
+
     if result["view"] == "side":
         sx, sy = xy(result["shoulder"])
         hx, hy = xy(result["hip"])
@@ -698,9 +751,11 @@ def draw_pose_only(image, result):
 
     for pt in (shoulder, wrist, hip):
         cv2.circle(image, pt, joint_r, COLOR_JOINT, -1, cv2.LINE_AA)
-        cv2.circle(image, pt, joint_r, (25, 25, 25), outline, cv2.LINE_AA)
+        cv2.circle(image, pt, joint_r, (20, 20, 20), outline, cv2.LINE_AA)
+
     cv2.circle(image, elbow, elbow_r, result["elbow_color"], -1, cv2.LINE_AA)
-    cv2.circle(image, elbow, elbow_r, (25, 25, 25), outline, cv2.LINE_AA)
+    cv2.circle(image, elbow, elbow_r, (20, 20, 20), outline, cv2.LINE_AA)
+
 
 def draw_front_torso_guide(image, points):
     needed = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
@@ -710,11 +765,12 @@ def draw_front_torso_guide(image, points):
     rs = tuple(map(int, xy(points["right_shoulder"])))
     lh = tuple(map(int, xy(points["left_hip"])))
     rh = tuple(map(int, xy(points["right_hip"])))
-    guide = (235, 235, 235)
-    cv2.line(image, ls, rs, guide, 1, cv2.LINE_AA)
-    cv2.line(image, rs, rh, guide, 1, cv2.LINE_AA)
-    cv2.line(image, rh, lh, guide, 1, cv2.LINE_AA)
-    cv2.line(image, lh, ls, guide, 1, cv2.LINE_AA)
+    guide = (245, 245, 245)
+    cv2.line(image, ls, rs, guide, 2, cv2.LINE_AA)
+    cv2.line(image, rs, rh, guide, 2, cv2.LINE_AA)
+    cv2.line(image, rh, lh, guide, 2, cv2.LINE_AA)
+    cv2.line(image, lh, ls, guide, 2, cv2.LINE_AA)
+
 
 def result_by_side(results, side):
     for r in results:
@@ -722,41 +778,98 @@ def result_by_side(results, side):
             return r
     return None
 
+
 def combined_level(*levels):
     return max(levels, key=level_rank)
+
+
+def position_text(result):
+    return "UP" if result["is_up"] else "DOWN" if result["is_down"] else "MID-REP"
+
+
+
+def side_elbow_correction_tip(result):
+    status = result.get("elbow_status", "")
+    level = result.get("elbow_level", LEVEL_GOOD)
+
+    if level not in [LEVEL_WARNING, LEVEL_ERROR]:
+        return "Elbow close to torso"
+
+    if "BACKWARD" in status:
+        return "Bring elbow forward and keep it close to torso"
+
+    if "FORWARD" in status:
+        return "Move elbow backward and keep it close to torso"
+
+    return result.get("elbow_tip", "Keep elbow close to torso")
+
+def arm_detail_lines(result):
+    if result.get("view") == "side":
+        tip_text = side_elbow_correction_tip(result)
+    else:
+        tip_text = result["elbow_tip"]
+
+    lines = [
+        f"Arm   : {result['elbow_angle']:.1f} deg -> {position_text(result)}",
+        f"Back  : {result['spine_angle']:.1f} deg -> {result['spine_status']}",
+        f"Elbow : {result['elbow_status']} [{result['elbow_level']}]",
+        f"Tip   : {tip_text}",
+    ]
+    if result.get("view") == "front":
+        lines.append(f"(flare ratio: {result['flare_ratio']:.2f} | shoulder width: {result['shoulder_width']:.0f}px)")
+    else:
+        lines.append(f"(signed ratio: {result['signed_ratio']:+.2f} | torso: {result['torso_length']:.0f}px)")
+    return lines
+
+
+def symmetry_detail_lines(symmetry):
+    return [
+        f"Left  : {symmetry['left_angle']:.1f} deg",
+        f"Right : {symmetry['right_angle']:.1f} deg",
+        f"Diff  : {symmetry['diff']:.1f} deg",
+        f"Tip   : {symmetry['tip']}",
+    ]
+
+
+def front_error_lines(left, right, symmetry):
+    errors = []
+    for label, r in [("LEFT", left), ("RIGHT", right)]:
+        if not r:
+            continue
+        if r["spine_level"] in [LEVEL_WARNING, LEVEL_ERROR]:
+            errors.append(f"{label}: {r['spine_tip']}")
+        if r["elbow_level"] in [LEVEL_WARNING, LEVEL_ERROR]:
+            errors.append(f"{label}: {r['elbow_tip']}")
+    if symmetry and symmetry["level"] in [LEVEL_WARNING, LEVEL_ERROR]:
+        errors.append(f"SYMMETRY: {symmetry['tip']}")
+    return errors
+
 
 def draw_side_interface(image, results):
     draw_title_pill(image, "SIDE VIEW", "top_left")
     active = [r for r in results if r is not None]
     if not active:
-        draw_status_card(image, "OVERALL", LEVEL_ERROR, "ERROR", "No arm detected", "top_left", 95)
+        draw_panel(image, "OVERALL", LEVEL_ERROR, ["No arm detected"], "top_left", 95)
         draw_bottom_legend(image, "Move into frame and keep your body visible.")
         return
+
     main = active[0]
     for r in active:
         if level_rank(r["elbow_level"]) > level_rank(main["elbow_level"]):
             main = r
+
     elbow_level = main["elbow_level"] if main["elbow_level"] != LEVEL_INFO else LEVEL_GOOD
-    elbow_main = level_text(elbow_level)
-    elbow_sub = "Elbow close to torso" if elbow_level == LEVEL_GOOD else main["elbow_tip"]
     spine_level = main["spine_level"]
-    spine_main = level_text(spine_level)
-    spine_sub = f"{main['spine_angle']:.1f} deg" if spine_level == LEVEL_GOOD else main["spine_tip"]
-    draw_status_card(image, f"{main['side'].upper()} ARM", elbow_level, elbow_main, elbow_sub, "top_left", 115)
-    draw_status_card(image, "SPINE", spine_level, spine_main, spine_sub, "bottom_left", 95)
-    # Bottom tip should be an instruction/correction, not a repeat of the error text.
-    # Example: if the error says "Elbow backward too far", the tip says
-    # "Bring elbow forward and keep it close to torso."
+
+    draw_panel(image, f"{main['side'].upper()} ARM", elbow_level, arm_detail_lines(main), "top_left", 115, width=int(image.shape[1] * 0.38))
+    spine_lines = [
+        f"Spine [{spine_level}] : {main['spine_angle']:.1f} deg -> {main['spine_status']}",
+        f"Tip           : {main['spine_tip']}",
+    ]
+    draw_panel(image, "SPINE", spine_level, spine_lines, "bottom_left", 95, width=int(image.shape[1] * 0.32))
+
     if elbow_level in [LEVEL_WARNING, LEVEL_ERROR]:
-        status = main.get("elbow_status", "")
-        if "BACKWARD" in status:
-            tip = "Bring elbow forward and keep it close to torso."
-        elif "FORWARD" in status:
-            tip = "Move elbow backward and keep it close to torso."
-        elif "FLARED" in status or "FLARE" in status:
-            tip = "Keep elbow close to your torso."
-        else:
-            tip = "Keep elbow close to torso."
+        tip = side_elbow_correction_tip(main) + "."
     elif spine_level == LEVEL_ERROR:
         tip = "Stand upright and avoid leaning during the curl."
     else:
@@ -764,25 +877,19 @@ def draw_side_interface(image, results):
 
     draw_bottom_legend(image, tip)
 
+
 def first_front_issue(left, right, symmetry):
-    messages = []
-    if left and left["spine_level"] == LEVEL_ERROR:
-        messages.append(f"LEFT: {left['spine_tip']}")
-    if right and right["spine_level"] == LEVEL_ERROR:
-        messages.append(f"RIGHT: {right['spine_tip']}")
-    if left and left["elbow_level"] in [LEVEL_WARNING, LEVEL_ERROR]:
-        messages.append(f"LEFT: {left['elbow_tip']}")
-    if right and right["elbow_level"] in [LEVEL_WARNING, LEVEL_ERROR]:
-        messages.append(f"RIGHT: {right['elbow_tip']}")
-    if symmetry and symmetry["level"] in [LEVEL_WARNING, LEVEL_ERROR]:
-        messages.append(symmetry["tip"])
-    return messages[0] if messages else "Good form!"
+    errors = front_error_lines(left, right, symmetry)
+    return errors[0] if errors else "Good form!"
+
 
 def draw_front_interface(image, results, symmetry, points):
     draw_title_pill(image, "FRONT VIEW", "top_left")
     draw_front_torso_guide(image, points)
+
     left = result_by_side(results, "left")
     right = result_by_side(results, "right")
+
     levels = []
     if left:
         levels.append(left["elbow_level"] if left["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
@@ -793,43 +900,42 @@ def draw_front_interface(image, results, symmetry, points):
     if symmetry:
         levels.append(symmetry["level"])
     levels = levels or [LEVEL_ERROR]
+
     overall = combined_level(*levels)
-    overall_text = level_text(overall)
-    overall_sub = "Good form!" if overall == LEVEL_GOOD else first_front_issue(left, right, symmetry)
-    draw_status_card(image, "OVERALL", overall, overall_text, overall_sub, "top_right", 45)
+    errors = front_error_lines(left, right, symmetry)
+    overall_lines = ["Good form!"] if overall == LEVEL_GOOD else errors[:4]
+    draw_panel(image, "OVERALL", overall, overall_lines, "top_right", 45, width=int(image.shape[1] * 0.34))
+
     if left:
         lvl = left["elbow_level"] if left["elbow_level"] != LEVEL_INFO else LEVEL_GOOD
-        txt = level_text(lvl)
-        sub = "Elbow close to torso" if lvl == LEVEL_GOOD else left["elbow_tip"]
-        draw_status_card(image, "LEFT ARM", lvl, txt, sub, "bottom_left", 75)
+        draw_panel(image, "LEFT ARM", lvl, arm_detail_lines(left), "bottom_left", 75, width=int(image.shape[1] * 0.32))
+
     if symmetry:
-        lvl = symmetry["level"]
-        txt = level_text(lvl)
-        sub = f"{symmetry['diff']:.1f} deg difference" if lvl == LEVEL_GOOD else symmetry["tip"]
-        draw_status_card(image, "SYMMETRY", lvl, txt, sub, "bottom_center", 75)
+        draw_panel(image, "FRONT VIEW SYMMETRY", symmetry["level"], symmetry_detail_lines(symmetry), "bottom_center", 75, width=int(image.shape[1] * 0.34))
+
     if right:
         lvl = right["elbow_level"] if right["elbow_level"] != LEVEL_INFO else LEVEL_GOOD
-        txt = level_text(lvl)
-        sub = "Elbow close to torso" if lvl == LEVEL_GOOD else right["elbow_tip"]
-        draw_status_card(image, "RIGHT ARM", lvl, txt, sub, "bottom_right", 75)
+        draw_panel(image, "RIGHT ARM", lvl, arm_detail_lines(right), "bottom_right", 75, width=int(image.shape[1] * 0.32))
+
     if overall == LEVEL_GOOD:
         tip = "Keep elbows close to your torso and move both arms evenly."
-    elif symmetry is not None and symmetry["level"] in [LEVEL_WARNING, LEVEL_ERROR]:
-        # Symmetry issue means the arms are not moving together,
-        # so the correction should not mention elbow position.
-        tip = "Move both arms together at the same speed."
-    else:
-        issue = overall_sub.upper()
-        if "LEFT" in issue and ("FLARE" in issue or "ELBOW" in issue):
-            tip = "Tuck your left elbow closer to your torso."
-        elif "RIGHT" in issue and ("FLARE" in issue or "ELBOW" in issue):
-            tip = "Tuck your right elbow closer to your torso."
-        elif "BOTH" in issue or "ELBOW" in issue or "FLARE" in issue:
+    elif errors:
+        error_text = " ".join(errors).upper()
+        if "SYMMETRY" in error_text or "MOVE BOTH" in error_text or "UNEVEN" in error_text:
+            tip = "Move both arms together at the same speed."
+        elif "LEFT" in error_text and "RIGHT" in error_text and "ELBOW" in error_text:
             tip = "Keep both elbows close to your torso."
-        elif "SPINE" in issue or "LEAN" in issue:
+        elif "LEFT" in error_text and "ELBOW" in error_text:
+            tip = "Tuck your left elbow closer to your torso."
+        elif "RIGHT" in error_text and "ELBOW" in error_text:
+            tip = "Tuck your right elbow closer to your torso."
+        elif "SPINE" in error_text or "LEAN" in error_text:
             tip = "Stand upright and avoid leaning during the curl."
         else:
             tip = "Fix the highlighted issue and keep your form controlled."
+    else:
+        tip = "Fix the highlighted issue and keep your form controlled."
+
     draw_bottom_legend(image, tip)
 
 def main():
