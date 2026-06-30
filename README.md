@@ -1,21 +1,13 @@
 # TRU Motion Project
-
 Welcome to the **TRU Motion Project** documentation. This document provides an overview of the system's architecture, dependencies, commands, coding style, implementation status, and critical guidelines for development.
-
 ---
-
 ## (1) Project Context
-
 The **TRU Motion Project** is a fitness tracking and posture analysis ecosystem designed to help users log their health metrics and receive real-time, high-precision form feedback on physical exercises.
-
 The project is organized into three primary components:
-
 1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
 2. **`exercise_scripts/weight_loss/`**: Computer vision engines for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
 3. **`exercise_scripts/muscle_building/`**: Computer vision engines for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
-
 ---
-
 ## (2) Project Architecture
 
 The directory structure and core modules are organized as follows:
@@ -84,7 +76,7 @@ d:/TRU Motion Project/
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
 
 #### exercise_scripts/muscle_building/bicep_curl.py
-- **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using a multi-signal heuristic in `detect_view`: shoulder-width ratio, hip-width ratio, nose-outside-shoulder offset, and MediaPipe z-depth.
+- **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using a multi-signal heuristic in `detect_view`: shoulder-width ratio, hip-width ratio, nose-outside-shoulder offset, and MediaPipe z-depth. Depth separation (`FRONT_DEPTH_MAX_Z_DIFF`) is now checked inside the front-view condition itself, preventing side-view videos from being misclassified as front-view due to wide landmark projections.
 - **Math Helpers**: Computes elbow angles (`angle_between_three_points`), spine lean (`spine_lean_angle`), and signed elbow-to-torso drift ratios (`signed_elbow_position`).
 - **Side View Validation (`check_side_view`)**: Checks elbow forward/backward drift using facing-direction-aware signed ratio, spine lean angle, and arm phase (UP / MID / DOWN) for the visible arm.
 - **Front View Validation (`check_front_view`)**: Checks elbow outward flare relative to shoulder width (`classify_front_elbow_flare`, thresholds: GOOD ≤ 0.30, WARNING ≤ 0.45) and spine lean for both left and right arms independently.
@@ -93,7 +85,13 @@ d:/TRU Motion Project/
 - **Spine Alignment Check**: Flags upright vs. leaning posture using the torso-to-vertical angle.
 - **UI Cards with Contextual Messages**: Status cards (`draw_status_card`) display the actual warning or error message when an issue occurs, rather than a generic label. The bottom tip line is generated contextually based on the active issue.
 - **Auto Model Download**: Automatically downloads `pose_landmarker_full.task` if not present in `exercise_scripts/models/`.
-- **Entry Point (`main`)**: Accepts an image path as CLI argument, runs left and right arm analysis for the detected view, prints a structured console report, and saves an annotated output image to `exercise_scripts/images/muscle_building/processed_images/`.
+- **Video Path Constants**: Mirrors the image directory structure with `MUSCLE_BUILDING_VIDEOS_DIR`, `MUSCLE_BUILDING_TEST_VIDEOS`, and `MUSCLE_BUILDING_PROCESSED_VIDEOS` constants. `ensure_directories()` creates all six directories (images + videos) on startup.
+- **Path Resolver (`resolve_input_path`)**: Resolves a bare filename by searching the current directory, then `test_images/`, then `test_videos/` in order — so `python bicep_curl.py Video1.mp4` works without specifying the full path.
+- **Stable View Tracker (`StableViewTracker`)**: Locks the video analysis to a single view (FRONT or SIDE) after 8 consecutive consistent frames. Prevents one misclassified frame from flipping the drawing and rep-counting logic mid-video.
+- **Video Body Point Extraction (`get_body_points_for_video_frame`)**: Runs MediaPipe Pose Landmarker in `VIDEO` running mode with monotonic timestamps for accurate per-frame landmark extraction.
+- **Rep Counter (`CurlRepCounter`)**: State-machine that counts valid reps (GOOD / WARNING quality) and bad reps (ERROR quality) separately. Counting starts only after the user first reaches the DOWN position. States: `WAITING_SETUP` → `WAITING_DOWN` → `DOWN_READY` → `UP_REACHED` → `DOWN_READY`.
+- **Video UI Overlays**: `draw_video_rep_panel` renders a centered rep-count panel (valid reps, bad reps, current state). `draw_awareness_message` renders a contextual guidance message when the user is not yet in counting state.
+- **Entry Point (`main`)**: Accepts a video path, optional output path, and optional processing FPS as CLI arguments. Runs analysis at up to `process_fps` frames per second, writes a fully annotated output video to `exercise_scripts/videos/muscle_building/processed_videos/`, and prints a final rep summary to the console.
 
 #### exercise_scripts/weight_loss/squat_analyzer.py
 - **Math Helpers**: Computes angles at joints (`angle_at_vertex`), vertical deviations (`angle_from_vertical_3d`), and heel elevation ratios (`heel_rise_signal`, `heel_flatness_signal`).
@@ -151,7 +149,7 @@ cd FitnessApp
 uvicorn main:app --reload
 ```
 
-### 3. Run Bicep Curl Analyzer
+### 3. Run Bicep Curl Analyzer — Image Mode
 
 Analyze a single image for bicep curl form (run from the project root):
 
@@ -167,7 +165,33 @@ python exercise_scripts/muscle_building/bicep_curl.py curl_photo.jpg
 The annotated result image is saved automatically to:
 `exercise_scripts/images/muscle_building/processed_images/`
 
-### 4. Run Squat Analyzer
+### 4. Run Bicep Curl Analyzer — Video Mode
+
+Analyze a video file for bicep curl form with rep counting (run from `exercise_scripts/muscle_building/` or the project root):
+
+```bash
+python exercise_scripts/muscle_building/bicep_curl.py <video_path> [output_path] [process_fps]
+```
+
+| Argument | Description | Required |
+|---|---|---|
+| `<video_path>` | Path to input video file (e.g. `Video1.mp4`). Bare filenames are auto-resolved from `test_videos/`. | ✅ Yes |
+| `[output_path]` | Path or directory for the annotated output video. | ❌ Optional |
+| `[process_fps]` | Number of frames per second to analyze (default: `15`). | ❌ Optional |
+
+**Examples:**
+```bash
+# Bare filename — auto-resolved from test_videos/
+python exercise_scripts/muscle_building/bicep_curl.py Video1.mp4
+
+# With explicit output and processing FPS
+python exercise_scripts/muscle_building/bicep_curl.py Video1.mp4 output_result.mp4 15
+```
+
+The annotated result video is saved automatically to:
+`exercise_scripts/videos/muscle_building/processed_videos/`
+
+### 5. Run Squat Analyzer
 
 Launch the squat tracker engine for weight-loss exercise analysis:
 
@@ -199,9 +223,15 @@ The progress and current status of system features are summarized below:
 - [x] **Facing-Direction Elbow Drift Detection**: Side-view elbow drift now determined using `determine_side_facing` (nose vs. shoulder X position) and `classify_drift_direction_by_signed_ratio` (signed ratio mapped to forward/backward based on which way the person faces). Replaces the earlier raw z-depth approach.
 - [x] **Improved View Detection Heuristics**: `detect_view` upgraded to use nose-outside-shoulder signal, hip-width ratio, and combined strong-front/strong-side conditions for significantly more accurate side vs. front view classification.
 - [x] **Relaxed Front Elbow Flare Thresholds**: `FRONT_FLARE_GOOD_RATIO` increased from 0.20 → 0.30 and `FRONT_FLARE_MINOR_RATIO` from 0.35 → 0.45 to reduce false positives on wider natural elbow positions.
+- [x] **Video Path Constants & Directory Setup**: `MUSCLE_BUILDING_VIDEOS_DIR`, `MUSCLE_BUILDING_TEST_VIDEOS`, and `MUSCLE_BUILDING_PROCESSED_VIDEOS` constants added, mirroring the image directory structure. `ensure_directories()` creates all directories on startup.
+- [x] **Video Input Path Auto-Resolution**: `resolve_input_path` now searches `test_images/` and `test_videos/` automatically, so bare filenames (e.g. `Video1.mp4`) resolve without specifying the full path.
+- [x] **Side-View Detection Fix for Video**: `detect_view` updated so that depth separation (`FRONT_DEPTH_MAX_Z_DIFF`) is evaluated inside the `strong_front` condition. This prevents side-view videos from being locked into front-view analysis due to MediaPipe detecting both shoulders/hips in profile shots.
+- [x] **Stable View Tracker (`StableViewTracker`)**: Locks the video to a single view (FRONT or SIDE) after 8 consecutive consistent frames. Eliminates mid-video view flips caused by single misclassified frames.
+- [x] **Bicep Curl Video Mode**: Full video file analysis mode added to `bicep_curl.py`. Runs MediaPipe in `VIDEO` running mode with monotonic timestamps, writes an annotated output video, and processes at a configurable frame rate (default 15 FPS analysis).
+- [x] **Rep Counting for Bicep Curl (`CurlRepCounter`)**: State-machine rep counter that tracks valid reps (GOOD/WARNING quality) and bad reps (ERROR quality) separately. Counting activates only after the user first reaches the DOWN position (`elbow_angle ≥ 150°`); a rep is registered on DOWN → UP (`elbow_angle ≤ 60°`).
+- [x] **Video UI Overlays**: `draw_video_rep_panel` renders a centered rep-count and state panel. `draw_awareness_message` renders a contextual guidance message when the user is not yet in counting state.
 - [ ] **Bodyweight Squat Heel-Lift Refinements**: Further improvements necessary for the heel-lift detection algorithm to enhance accuracy at varying depths. *(Pending)*
-- [ ] **Bicep Curl Webcam / Video Mode**: Live webcam or video file support for the bicep curl analyzer. *(Pending)*
-- [ ] **Rep Counting for Bicep Curl**: Automated repetition counting integrated into the bicep curl engine. *(Pending)*
+- [ ] **Bicep Curl Webcam / Live Mode**: Live webcam stream support for the bicep curl analyzer. *(Pending)*
 
 ---
 
@@ -219,3 +249,5 @@ Developers must strictly adhere to the following rules during modification and e
 6. **Elbow Drift Direction (Side View)**: In the bicep curl analyzer, determine forward/backward elbow drift using `determine_side_facing` and `classify_drift_direction_by_signed_ratio`. Do not use raw z-depth alone (`classify_drift_direction_by_z`) for elbow direction — it is less reliable across varying camera distances. Z-depth is still used as one of multiple signals in `detect_view`.
 7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`muscle_building/` or `weight_loss/`). Do not place analyzer scripts in the project root.
 8. **View Detection Consistency**: In the bicep curl analyzer, always use `detect_view` to classify the camera angle before running form checks. Never hard-code a single view — side and front validations use different metrics and must not be mixed.
+9. **Stable View Locking in Video Mode**: When processing video files, always pass the raw `detect_view` output through `StableViewTracker` before dispatching to `check_front_view` / `check_side_view`. Never use the raw per-frame view directly — single misclassified frames will corrupt both drawing and rep-counting.
+10. **Video Output Directory**: Processed videos must be saved to `MUSCLE_BUILDING_PROCESSED_VIDEOS` (`exercise_scripts/videos/muscle_building/processed_videos/`). Do not save video output into the images folder (`MUSCLE_BUILDING_PROCESSED_IMAGES`).

@@ -11,7 +11,7 @@ Updates:
   instead of raw z-depth, for more reliable side-view results.
 - View detection (detect_view) improved: uses nose-outside-shoulder signal
   and hip-width ratio in addition to shoulder-width and z-depth heuristics.
-- Front elbow flare thresholds relaxed: GOOD <= 0.25, MINOR <= 0.30.
+- Front elbow flare thresholds relaxed: GOOD <= 0.30, MINOR <= 0.45.
 """
 import sys
 import math
@@ -30,17 +30,28 @@ MUSCLE_BUILDING_TEST_IMAGES = os.path.join(MUSCLE_BUILDING_IMAGES_DIR, "test_ima
 MUSCLE_BUILDING_PROCESSED_IMAGES = os.path.join(
     MUSCLE_BUILDING_IMAGES_DIR, "processed_images"
 )
+MUSCLE_BUILDING_VIDEOS_DIR = os.path.join(_SCRIPTS_ROOT, "videos", "muscle_building")
+MUSCLE_BUILDING_TEST_VIDEOS = os.path.join(MUSCLE_BUILDING_VIDEOS_DIR, "test_videos")
+MUSCLE_BUILDING_PROCESSED_VIDEOS = os.path.join(
+    MUSCLE_BUILDING_VIDEOS_DIR, "processed_videos"
+)
 def ensure_directories():
- for d in [MODELS_DIR, MUSCLE_BUILDING_TEST_IMAGES, MUSCLE_BUILDING_PROCESSED_IMAGES]:
-  os.makedirs(d, exist_ok=True)
+    for d in [
+        MODELS_DIR,
+        MUSCLE_BUILDING_TEST_IMAGES,
+        MUSCLE_BUILDING_PROCESSED_IMAGES,
+        MUSCLE_BUILDING_TEST_VIDEOS,
+        MUSCLE_BUILDING_PROCESSED_VIDEOS,
+    ]:
+        os.makedirs(d, exist_ok=True)
 ensure_directories()
 ARM_DOWN_ANGLE = 160
 ARM_UP_ANGLE = 30
 SPINE_MAX_LEAN = 12
 ELBOW_CENTER_RATIO = 0.12
 ELBOW_MINOR_RATIO = 0.25
-FRONT_FLARE_GOOD_RATIO = 0.25
-FRONT_FLARE_MINOR_RATIO = 0.25
+FRONT_FLARE_GOOD_RATIO = 0.30
+FRONT_FLARE_MINOR_RATIO = 0.45
 SYMMETRY_GOOD_DIFF = 10
 SYMMETRY_MINOR_DIFF = 20
 SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO = 0.16
@@ -272,23 +283,33 @@ def detect_view(points):
     nose_outside_shoulders_ratio = nose_side_offset / (shoulder_width_px + 1e-9)
     side_head_signal = nose_outside_shoulders_ratio > 0.18
 
-    # Front view:
-    # Shoulders should be wide, hips should also have visible width,
-    # and the head should not be outside the shoulder range.
-    strong_front = (
-        width_ratio >= FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO
-        and hip_width_ratio >= 0.35
-        and not side_head_signal
-    )
+    # IMPORTANT VIDEO FIX:
+    # In a real side view, MediaPipe can still detect both left/right shoulders and hips.
+    # That makes width_ratio and hip_width_ratio look like a front view.
+    # So depth must be allowed to override width-based front detection.
+    # FRONT_DEPTH_MAX_Z_DIFF was already defined, but the old detect_view() did not use it
+    # inside strong_front. Because of that, side videos were locked/calculated as FRONT.
+    side_depth_signal = avg_z_diff >= FRONT_DEPTH_MAX_Z_DIFF
 
     # Side view:
     # Shoulders/hips overlap, hips are too narrow, head is outside shoulder range,
-    # or depth difference is high while front-view evidence is weak.
+    # or left/right body landmarks have clear depth separation.
     strong_side = (
         side_head_signal
         or width_ratio <= SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO
         or hip_width_ratio <= 0.25
-        or (avg_z_diff >= SIDE_DEPTH_MIN_Z_DIFF and not strong_front)
+        or side_depth_signal
+    )
+
+    # Front view:
+    # Shoulders should be wide, hips should also have visible width,
+    # the head should not be outside the shoulder range,
+    # and left/right shoulders/hips should NOT have strong depth separation.
+    strong_front = (
+        width_ratio >= FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO
+        and hip_width_ratio >= 0.35
+        and not side_head_signal
+        and not side_depth_signal
     )
 
     if strong_side:
@@ -938,94 +959,465 @@ def draw_front_interface(image, results, symmetry, points):
 
     draw_bottom_legend(image, tip)
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: python bicep_curl_checker.py <image_path> [output_path]")
-        return
-    image_path = sys.argv[1]
-    if not os.path.exists(image_path):
-        alt_path = os.path.join(MUSCLE_BUILDING_TEST_IMAGES, image_path)
-        if os.path.exists(alt_path):
-            image_path = alt_path
-        else:
-            alt_path_fn = os.path.join(MUSCLE_BUILDING_TEST_IMAGES, os.path.basename(image_path))
-            if os.path.exists(alt_path_fn):
-                image_path = alt_path_fn
-    image = cv2.imread(image_path)
-    if image is None:
-        print(f"Could not open image: {image_path}")
-        return
-    model_path = ensure_model_downloaded()
-    points = get_body_points(image, model_path)
+
+# =========================
+# VIDEO MODE ADDITIONS
+# =========================
+# Rep counting rules:
+# - The user must first stand properly in FRONT or SIDE view.
+# - Counting starts only after the arm reaches the DOWN position.
+# - A rep is counted on DOWN -> UP.
+# - GOOD and WARNING reps are counted as valid reps.
+# - ERROR reps are counted separately as bad reps.
+
+REP_DOWN_ANGLE = 150
+REP_UP_ANGLE = 60
+DEFAULT_PROCESS_FPS = 15
+
+
+def get_body_points_for_video_frame(image_bgr, landmarker, timestamp_ms):
+    height, width = image_bgr.shape[:2]
+    image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
+    result = landmarker.detect_for_video(mp_image, timestamp_ms)
+
+    if not result.pose_landmarks:
+        return None
+
+    landmarks_list = result.pose_landmarks[0]
+
+    index_map = {
+        "nose": NOSE,
+        "left_shoulder": LEFT_SHOULDER,
+        "left_elbow": LEFT_ELBOW,
+        "left_wrist": LEFT_WRIST,
+        "left_hip": LEFT_HIP,
+        "right_shoulder": RIGHT_SHOULDER,
+        "right_elbow": RIGHT_ELBOW,
+        "right_wrist": RIGHT_WRIST,
+        "right_hip": RIGHT_HIP,
+    }
+
+    points = {}
+    for name, idx in index_map.items():
+        lm = landmarks_list[idx]
+        if lm.visibility > 0.5:
+            points[name] = (lm.x * width, lm.y * height, lm.z)
+
+    return points
+
+
+def analyze_points_for_frame(points):
     if points is None:
-        print("No person detected in this image.")
-        return
+        return "unknown", 0.0, [], None
+
     view, view_ratio = detect_view(points)
-    print(f"\nDetected view: {view.upper()} | shoulder-width ratio: {view_ratio:.3f}")
     results = []
     symmetry = None
+
     if view == "front":
         left_result = check_front_view(points, "left")
         right_result = check_front_view(points, "right")
         symmetry = check_front_symmetry(points)
         results = [left_result, right_result]
+
     elif view == "side":
         left_result = check_side_view(points, "left")
         right_result = check_side_view(points, "right")
         results = [left_result, right_result]
+
     else:
-        print("Three-quarter view detected. Using side-view validations.")
-        left_result = check_side_view(points, "left")
-        right_result = check_side_view(points, "right")
-        results = [left_result, right_result]
-        view = "side"
-    for result in results:
-        if result is None:
-            continue
-        position = "UP" if result["is_up"] else "DOWN" if result["is_down"] else "MID-REP"
-        print(f"\n{'=' * 50}")
-        print(f"  {result['side'].upper()} ARM - {result['view'].upper()} VIEW")
-        print(f"{'=' * 50}")
-        print(f"  Arm position   : {result['elbow_angle']:.1f} deg -> {position}")
-        print(f"  Spine [{result['spine_level']}] : {result['spine_angle']:.1f} deg -> {result['spine_status']}")
-        print(f"  Elbow [{result['elbow_level']}] : {result['elbow_status']}")
-        print(f"  Tip            : {result['elbow_tip']}")
-        if result["view"] == "side":
-            print(
-                f"  (signed ratio: {result['signed_ratio']:+.3f} | "
-                f"torso length: {result['torso_length']:.0f}px | "
-                f"z offset: {result['elbow_depth_offset']:+.4f})"
-            )
-        if result["view"] == "front":
-            print(
-                f"  (flare ratio: {result['flare_ratio']:.3f} | "
-                f"shoulder width: {result['shoulder_width']:.0f}px)"
-            )
-    if symmetry is not None:
-        print(f"\n{'=' * 50}")
-        print("  FRONT VIEW SYMMETRY")
-        print(f"{'=' * 50}")
-        print(f"  Symmetry [{symmetry['level']}]: {symmetry['status']}")
-        print(f"  Left angle  : {symmetry['left_angle']:.1f} deg")
-        print(f"  Right angle : {symmetry['right_angle']:.1f} deg")
-        print(f"  Difference  : {symmetry['diff']:.1f} deg")
-        print(f"  Tip         : {symmetry['tip']}")
+        results = []
+
+    return view, view_ratio, results, symmetry
+
+
+def result_overall_level(view, results, symmetry):
+    active = [r for r in results if r is not None]
+    if not active:
+        return LEVEL_ERROR
+
+    levels = []
+
+    if view == "front":
+        for r in active:
+            levels.append(r["elbow_level"] if r["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
+            levels.append(r["spine_level"])
+        if symmetry is not None:
+            levels.append(symmetry["level"])
+    else:
+        for r in active:
+            levels.append(r["elbow_level"] if r["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
+            levels.append(r["spine_level"])
+
+    return combined_level(*(levels or [LEVEL_ERROR]))
+
+
+def get_rep_angles(view, results):
+    active = [r for r in results if r is not None]
+    if not active:
+        return []
+
+    if view == "front":
+        # For front view, count only when both visible arms complete DOWN -> UP.
+        return [r["elbow_angle"] for r in active]
+
+    # For side view, choose the arm that is visible and has the strongest validation signal.
+    # Usually only one arm is useful in side view.
+    main = active[0]
+    for r in active:
+        if level_rank(r["elbow_level"]) > level_rank(main["elbow_level"]):
+            main = r
+    return [main["elbow_angle"]]
+
+
+
+class StableViewTracker:
+    """
+    Locks the video to a stable FRONT or SIDE view after a few consistent frames.
+    This prevents one misclassified frame from switching side-view videos into
+    front-view landmark drawing/calculation.
+    """
+    def __init__(self, lock_after=8):
+        self.lock_after = lock_after
+        self.current_view = "unknown"
+        self.candidate_view = "unknown"
+        self.candidate_count = 0
+        self.locked_view = None
+
+    def update(self, detected_view):
+        if detected_view not in ["front", "side"]:
+            return self.locked_view or self.current_view or "unknown"
+
+        if self.locked_view is not None:
+            return self.locked_view
+
+        if detected_view == self.candidate_view:
+            self.candidate_count += 1
+        else:
+            self.candidate_view = detected_view
+            self.candidate_count = 1
+
+        if self.candidate_count >= self.lock_after:
+            self.locked_view = detected_view
+            self.current_view = detected_view
+
+        return self.locked_view or detected_view
+
+class CurlRepCounter:
+    def __init__(self):
+        self.valid_reps = 0
+        self.bad_reps = 0
+        self.state = "WAITING_SETUP"
+        self.started = False
+        self.last_rep_quality = None
+        self.message = "Stand properly in front or side view, then start with arms down."
+
+    def update(self, view, results, symmetry):
+        active = [r for r in results if r is not None]
+
+        if view not in ["front", "side"] or not active:
+            self.state = "WAITING_SETUP"
+            self.started = False
+            self.message = "Stand properly in front or side view and keep your body visible."
+            return
+
+        angles = get_rep_angles(view, results)
+        if not angles:
+            self.state = "WAITING_SETUP"
+            self.started = False
+            self.message = "Keep your arm visible in the camera."
+            return
+
+        is_down = all(a >= REP_DOWN_ANGLE for a in angles)
+        is_up = all(a <= REP_UP_ANGLE for a in angles)
+        overall = result_overall_level(view, results, symmetry)
+
+        if not self.started:
+            if is_down:
+                self.started = True
+                self.state = "DOWN_READY"
+                self.message = "Ready. Curl up to count your first rep."
+            else:
+                self.state = "WAITING_DOWN"
+                self.message = "Start from the down position before counting reps."
+            return
+
+        if self.state == "DOWN_READY":
+            if is_up:
+                if overall in [LEVEL_GOOD, LEVEL_INFO, LEVEL_WARNING]:
+                    self.valid_reps += 1
+                    self.last_rep_quality = "VALID"
+                    self.message = "Rep counted. Warning reps also count."
+                else:
+                    self.bad_reps += 1
+                    self.last_rep_quality = "BAD"
+                    self.message = "Bad rep detected. Fix form and continue."
+                self.state = "UP_REACHED"
+            else:
+                self.message = "Curl up."
+            return
+
+        if self.state == "UP_REACHED":
+            if is_down:
+                self.state = "DOWN_READY"
+                self.message = "Down position reached. Curl up for next rep."
+            else:
+                self.message = "Lower the dumbbell back to the down position."
+            return
+
+
+def draw_video_rep_panel(image, counter):
+    img_h, img_w = image.shape[:2]
+    S = max(img_h, img_w) / 900.0
+
+    scale = max(0.45, 0.58 * S)
+    thick = max(1, int(2 * S))
+    pad = int(14 * S)
+    line_gap = int(28 * S)
+
+    title = "VIDEO REP COUNT"
+    lines = [
+        f"Valid reps: {counter.valid_reps}",
+        f"Bad reps: {counter.bad_reps}",
+        f"State: {counter.state}",
+    ]
+
+    max_w = 0
+    for t in [title] + lines:
+        max_w = max(max_w, cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0])
+    w = max_w + pad * 2
+    h = pad * 2 + line_gap * (len(lines) + 1)
+    x = max(10, img_w // 2 - w // 2)
+    y = 15
+    blend_box(image, x, y, w, h, alpha=0.72)
+    put_text(image, title, (x + pad, y + pad + int(18 * S)), scale, COLOR_TEXT, thick)
+    for i, line in enumerate(lines):
+        put_text(
+            image,
+            line,
+            (x + pad, y + pad + line_gap * (i + 2)),
+            scale,
+            COLOR_TEXT,
+            thick,
+        )
+def draw_awareness_message(image, message):
+    img_h, img_w = image.shape[:2]
+    S = max(img_h, img_w) / 900.0
+    scale = max(0.45, 0.58 * S)
+    thick = max(1, int(2 * S))
+    pad = int(16 * S)
+    max_width = int(img_w * 0.65)
+    lines = wrap_text_to_width(message, max_width, scale, thick)
+    title = "AWARENESS"
+    max_w = cv2.getTextSize(title, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0]
+    for line in lines:
+        max_w = max(max_w, cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0])
+    line_gap = int(30 * S)
+    w = max_w + pad * 2
+    h = pad * 2 + line_gap * (len(lines) + 1)
+    x = img_w // 2 - w // 2
+    y = int(img_h * 0.12)
+    blend_box(image, x, y, w, h, alpha=0.78)
+    put_text(image, title, (x + pad, y + pad + int(18 * S)), scale, COLOR_WARN, thick)
+    for i, line in enumerate(lines):
+        put_text(
+            image,
+            line,
+            (x + pad, y + pad + line_gap * (i + 2)),
+            scale,
+            COLOR_TEXT,
+            thick,
+        )
+
+
+def draw_video_feedback(image, view, results, symmetry, points, counter):
     for result in results:
         draw_pose_only(image, result)
+
     if view == "front":
         draw_front_interface(image, results, symmetry, points)
-    else:
+    elif view == "side":
         draw_side_interface(image, results)
+    else:
+        draw_title_pill(image, "SETUP", "top_left")
+        draw_bottom_legend(image, "Stand properly in front or side view and keep your body visible.")
+
+    draw_video_rep_panel(image, counter)
+
+    if not counter.started or counter.state in ["WAITING_SETUP", "WAITING_DOWN"]:
+        draw_awareness_message(image, counter.message)
+
+
+def resolve_input_path(path):
+    if os.path.exists(path):
+        return path
+
+    # Search in test_images directory
+    alt_path = os.path.join(MUSCLE_BUILDING_TEST_IMAGES, path)
+    if os.path.exists(alt_path):
+        return alt_path
+    alt_path_fn = os.path.join(MUSCLE_BUILDING_TEST_IMAGES, os.path.basename(path))
+    if os.path.exists(alt_path_fn):
+        return alt_path_fn
+    # Search in test_videos directory
+    alt_path = os.path.join(MUSCLE_BUILDING_TEST_VIDEOS, path)
+    if os.path.exists(alt_path):
+        return alt_path
+    alt_path_fn = os.path.join(MUSCLE_BUILDING_TEST_VIDEOS, os.path.basename(path))
+    if os.path.exists(alt_path_fn):
+        return alt_path_fn
+    return path
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: python bicep_curl_video_checker.py <video_path> [output_path] [process_fps]")
+        print("Example: python bicep_curl_video_checker.py curl.mp4 curl_result.mp4 15")
+        return
+
+    video_path = resolve_input_path(sys.argv[1])
+
+    if not os.path.exists(video_path):
+        print(f"Could not find video: {video_path}")
+        return
+
     output_path = None
     if len(sys.argv) >= 3:
         output_path = sys.argv[2]
-        if os.path.isdir(output_path):
-            stem = os.path.splitext(os.path.basename(image_path))[0]
-            output_path = os.path.join(output_path, f"{stem}_result.jpg")
+
+    process_fps = DEFAULT_PROCESS_FPS
+    if len(sys.argv) >= 4:
+        try:
+            process_fps = max(1, int(float(sys.argv[3])))
+        except ValueError:
+            process_fps = DEFAULT_PROCESS_FPS
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        print(f"Could not open video: {video_path}")
+        return
+
+    input_fps = cap.get(cv2.CAP_PROP_FPS)
+    if input_fps <= 1e-3:
+        input_fps = 30.0
+
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    process_every = max(1, int(round(input_fps / process_fps)))
+    actual_process_fps = input_fps / process_every
+
     if output_path is None:
-        stem = os.path.splitext(os.path.basename(image_path))[0]
-        output_path = os.path.join(MUSCLE_BUILDING_PROCESSED_IMAGES, f"{stem}_result.jpg")
-    cv2.imwrite(output_path, image)
-    print(f"\nSaved annotated image -> {output_path}")
+        stem = os.path.splitext(os.path.basename(video_path))[0]
+        output_path = os.path.join(MUSCLE_BUILDING_PROCESSED_VIDEOS, f"{stem}_video_result.mp4")
+    elif os.path.isdir(output_path):
+        stem = os.path.splitext(os.path.basename(video_path))[0]
+        output_path = os.path.join(output_path, f"{stem}_video_result.mp4")
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(output_path, fourcc, input_fps, (width, height))
+
+    model_path = ensure_model_downloaded()
+    base_options = mp_python.BaseOptions(model_asset_path=model_path)
+    options = mp_vision.PoseLandmarkerOptions(
+        base_options=base_options,
+        running_mode=mp_vision.RunningMode.VIDEO,
+    )
+
+    counter = CurlRepCounter()
+    view_tracker = StableViewTracker(lock_after=8)
+    last_points = None
+    last_view = "unknown"
+    last_results = []
+    last_symmetry = None
+
+    print(f"Input video        : {video_path}")
+    print(f"Output video       : {output_path}")
+    print(f"Input FPS          : {input_fps:.2f}")
+    print(f"Process every      : {process_every} frame(s)")
+    print(f"Analysis FPS       : {actual_process_fps:.2f}")
+    print(f"Total frames       : {total_frames}")
+
+    frame_index = 0
+
+    with mp_vision.PoseLandmarker.create_from_options(options) as landmarker:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+
+            timestamp_ms = int((frame_index / input_fps) * 1000)
+
+            if frame_index % process_every == 0:
+                points = get_body_points_for_video_frame(frame, landmarker, timestamp_ms)
+
+                # Detect raw view first, then lock the video to one stable view.
+                # This fixes side-view videos being calculated/drawn as front view
+                # because of occasional frame-level misclassification.
+                detected_view, view_ratio = detect_view(points) if points is not None else ("unknown", 0.0)
+                stable_view = view_tracker.update(detected_view)
+
+                if stable_view == "front":
+                    left_result = check_front_view(points, "left")
+                    right_result = check_front_view(points, "right")
+                    symmetry = check_front_symmetry(points)
+                    results = [left_result, right_result]
+
+                elif stable_view == "side":
+                    left_result = check_side_view(points, "left")
+                    right_result = check_side_view(points, "right")
+                    symmetry = None
+                    results = [left_result, right_result]
+
+                else:
+                    view = "unknown"
+                    results = []
+                    symmetry = None
+
+                view = stable_view
+                counter.update(view, results, symmetry)
+
+                last_points = points
+                last_view = view
+                last_results = results
+                last_symmetry = symmetry
+
+            annotated = frame.copy()
+
+            if last_points is not None:
+                draw_video_feedback(
+                    annotated,
+                    last_view,
+                    last_results,
+                    last_symmetry,
+                    last_points,
+                    counter,
+                )
+            else:
+                draw_title_pill(annotated, "SETUP", "top_left")
+                draw_awareness_message(
+                    annotated,
+                    "Stand properly in front or side view and keep your body visible.",
+                )
+                draw_bottom_legend(
+                    annotated,
+                    "Stand properly in front or side view and start from arms down.",
+                )
+                draw_video_rep_panel(annotated, counter)
+
+            writer.write(annotated)
+
+            frame_index += 1
+            if frame_index % 100 == 0:
+                print(f"Processed {frame_index}/{total_frames if total_frames > 0 else '?'} frames")
+    cap.release()
+    writer.release()
+    print("\nVideo processing complete.")
+    print(f"Valid reps counted : {counter.valid_reps}")
+    print(f"Bad reps detected  : {counter.bad_reps}")
+    print(f"Saved video        : {output_path}")
 if __name__ == "__main__":
     main()
