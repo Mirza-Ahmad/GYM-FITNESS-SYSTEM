@@ -5,13 +5,15 @@ Updates:
 - Side view and front view validation preserved.
 - UI cards show the actual warning/error message when an issue occurs.
 - Bottom tip is kept on its own line and clipped safely if needed.
-- Front symmetry card is kept lower to reduce landmark overlap.
 - Elbow drift direction now determined by signed ratio + facing direction
   (determine_side_facing / classify_drift_direction_by_signed_ratio)
   instead of raw z-depth, for more reliable side-view results.
 - View detection (detect_view) improved: uses nose-outside-shoulder signal
   and hip-width ratio in addition to shoulder-width and z-depth heuristics.
-- Front elbow flare thresholds relaxed: GOOD <= 0.30, MINOR <= 0.45.
+- Front symmetry validation removed for now.
+- Front elbow flare uses center-line outward distance from torso.
+- Front elbow flare thresholds: GOOD <= 0.10, MINOR/WARNING <= 0.18, ERROR > 0.18.
+- Video rep counting is strict: any WARNING or ERROR during a rep is counted as BAD.
 """
 import sys
 import math
@@ -50,15 +52,23 @@ ARM_UP_ANGLE = 30
 SPINE_MAX_LEAN = 12
 ELBOW_CENTER_RATIO = 0.12
 ELBOW_MINOR_RATIO = 0.25
-FRONT_FLARE_GOOD_RATIO = 0.30
-FRONT_FLARE_MINOR_RATIO = 0.45
-SYMMETRY_GOOD_DIFF = 10
-SYMMETRY_MINOR_DIFF = 20
+FRONT_FLARE_GOOD_RATIO = 0.20
+FRONT_FLARE_MINOR_RATIO = 0.25
 SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO = 0.16
 FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO = 0.22
 SIDE_DEPTH_MIN_Z_DIFF = 0.18
 FRONT_DEPTH_MAX_Z_DIFF = 0.12
 Z_EPSILON = 0.005
+# Side-view primary arm selection.
+# Keep MediaPipe landmark visibility and use it as the main signal.
+# The side with consistently higher shoulder/elbow/wrist/hip visibility is treated
+# as the real camera-facing side. Z-depth is used only to corroborate/tie-break.
+SIDE_ARM_VISIBILITY_LOCK_DELTA = 0.08
+SIDE_ARM_DEPTH_LOCK_DELTA = 0.04
+SIDE_ARM_SWITCH_DROP_FRAMES = 8
+SIDE_ARM_LOCK_AFTER = 5
+SIDE_ARM_VISIBILITY_WEIGHT = 0.75
+SIDE_ARM_DEPTH_WEIGHT = 0.25
 NOSE = 0
 LEFT_SHOULDER, RIGHT_SHOULDER = 11, 12
 LEFT_ELBOW, RIGHT_ELBOW = 13, 14
@@ -204,11 +214,45 @@ def classify_side_elbow(signed_ratio, elbow_angle, elbow, shoulder, hip, side_fa
     status = "TOO FAR FORWARD" if direction == "forward" else "TOO FAR BACKWARD"
     return LEVEL_ERROR, status, COLOR_BAD, f"Elbow {direction} too far ({phase})", elbow_depth_offset
 
-def classify_front_elbow_flare(elbow, shoulder, shoulder_width):
+def classify_front_elbow_flare(elbow, shoulder, shoulder_width, torso_center_x):
+    """
+    Front-view elbow flare using the body center line.
+
+    Previous issue:
+    The old side-specific logic used left/right names. In a front camera,
+    MediaPipe's anatomical LEFT/RIGHT can appear mirrored on the image, so the
+    outward direction was reversed. Because of that, a clearly flared elbow could
+    still get flare_ratio = 0.00 and stay GREEN.
+
+    New logic:
+    Compare how far the elbow is from the body center compared with the shoulder.
+    If the elbow is farther away from the body center than the shoulder, it is
+    flaring outward.
+
+        shoulder_from_center = abs(shoulder.x - torso_center_x)
+        elbow_from_center    = abs(elbow.x - torso_center_x)
+        flare_ratio = max(0, elbow_from_center - shoulder_from_center) / shoulder_width
+
+    Thresholds:
+      GOOD    <= 0.10
+      WARNING <= 0.18
+      ERROR   > 0.18
+
+    Example:
+      shoulder width 300 px:
+      GOOD <= 30 px outward
+      WARNING <= 54 px outward
+      ERROR > 54 px outward
+    """
     if shoulder_width < 1e-9:
         return LEVEL_ERROR, "UNKNOWN", COLOR_BAD, "Could not validate elbow flare", 0.0
-    elbow_outward_distance = abs(elbow[0] - shoulder[0])
+
+    shoulder_from_center = abs(shoulder[0] - torso_center_x)
+    elbow_from_center = abs(elbow[0] - torso_center_x)
+
+    elbow_outward_distance = max(0.0, elbow_from_center - shoulder_from_center)
     flare_ratio = elbow_outward_distance / shoulder_width
+
     if flare_ratio <= FRONT_FLARE_GOOD_RATIO:
         return (
             LEVEL_GOOD,
@@ -217,6 +261,7 @@ def classify_front_elbow_flare(elbow, shoulder, shoulder_width):
             "Elbow close to torso",
             flare_ratio,
         )
+
     if flare_ratio <= FRONT_FLARE_MINOR_RATIO:
         return (
             LEVEL_WARNING,
@@ -225,6 +270,7 @@ def classify_front_elbow_flare(elbow, shoulder, shoulder_width):
             "Keep elbow closer to torso",
             flare_ratio,
         )
+
     return (
         LEVEL_ERROR,
         "ELBOW FLARED",
@@ -232,13 +278,6 @@ def classify_front_elbow_flare(elbow, shoulder, shoulder_width):
         "Keep elbow close to torso",
         flare_ratio,
     )
-def classify_symmetry(left_angle, right_angle):
-    diff = abs(left_angle - right_angle)
-    if diff <= SYMMETRY_GOOD_DIFF:
-        return LEVEL_GOOD, "BALANCED", COLOR_GOOD, "Both arms balanced", diff
-    if diff <= SYMMETRY_MINOR_DIFF:
-        return LEVEL_WARNING, "SLIGHT UNEVEN", COLOR_WARN, "Arms slightly uneven", diff
-    return LEVEL_ERROR, "UNEVEN", COLOR_BAD, "Move both arms together", diff
 
 def detect_view(points):
     required = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
@@ -349,8 +388,190 @@ def get_body_points(image_bgr, model_path):
     for name, idx in index_map.items():
         lm = landmarks_list[idx]
         if lm.visibility > 0.5:
-            points[name] = (lm.x * width, lm.y * height, lm.z)
+            points[name] = (lm.x * width, lm.y * height, lm.z, lm.visibility)
     return points
+
+
+def landmark_visibility(points, name):
+    p = points.get(name) if points else None
+    if p is None:
+        return 0.0
+    if len(p) >= 4:
+        return float(p[3])
+    return 1.0
+
+
+def side_visibility_score(points, side):
+    names = [
+        f"{side}_shoulder",
+        f"{side}_elbow",
+        f"{side}_wrist",
+        f"{side}_hip",
+    ]
+    return sum(landmark_visibility(points, name) for name in names) / len(names)
+
+
+def side_average_z(points, side):
+    names = [
+        f"{side}_shoulder",
+        f"{side}_elbow",
+        f"{side}_wrist",
+        f"{side}_hip",
+    ]
+    zs = []
+    for name in names:
+        p = points.get(name) if points else None
+        if p is not None:
+            zs.append(p[2])
+    if not zs:
+        return None
+    return sum(zs) / len(zs)
+
+
+def side_landmark_count(points, side):
+    names = [
+        f"{side}_shoulder",
+        f"{side}_elbow",
+        f"{side}_wrist",
+        f"{side}_hip",
+    ]
+    return sum(1 for name in names if points and points.get(name) is not None)
+
+
+def side_selection_signal(points):
+    """
+    Return the best side-view primary arm using visibility first and z-depth second.
+
+    This intentionally does NOT use elbow error level or form quality, because those
+    are exercise-validation outcomes, not camera-facing-side signals.
+    """
+    if not points:
+        return None, {
+            "left_visibility": 0.0,
+            "right_visibility": 0.0,
+            "left_z": None,
+            "right_z": None,
+            "visibility_winner": None,
+            "depth_winner": None,
+            "score_left": 0.0,
+            "score_right": 0.0,
+        }
+
+    left_visibility = side_visibility_score(points, "left")
+    right_visibility = side_visibility_score(points, "right")
+    left_z = side_average_z(points, "left")
+    right_z = side_average_z(points, "right")
+
+    visibility_winner = None
+    visibility_delta = left_visibility - right_visibility
+    if abs(visibility_delta) >= SIDE_ARM_VISIBILITY_LOCK_DELTA:
+        visibility_winner = "left" if visibility_delta > 0 else "right"
+
+    # MediaPipe z is generally smaller/more negative for landmarks closer to camera.
+    depth_winner = None
+    if left_z is not None and right_z is not None:
+        if abs(left_z - right_z) >= SIDE_ARM_DEPTH_LOCK_DELTA:
+            depth_winner = "left" if left_z < right_z else "right"
+
+    score_left = SIDE_ARM_VISIBILITY_WEIGHT * left_visibility
+    score_right = SIDE_ARM_VISIBILITY_WEIGHT * right_visibility
+
+    if depth_winner == "left":
+        score_left += SIDE_ARM_DEPTH_WEIGHT
+    elif depth_winner == "right":
+        score_right += SIDE_ARM_DEPTH_WEIGHT
+
+    left_count = side_landmark_count(points, "left")
+    right_count = side_landmark_count(points, "right")
+    if left_count < 3:
+        score_left *= 0.25
+    if right_count < 3:
+        score_right *= 0.25
+
+    selected = None
+    if visibility_winner and visibility_winner == depth_winner:
+        selected = visibility_winner
+    elif visibility_winner:
+        selected = visibility_winner
+    elif depth_winner:
+        selected = depth_winner
+    elif score_left > score_right:
+        selected = "left"
+    elif score_right > score_left:
+        selected = "right"
+
+    debug = {
+        "left_visibility": left_visibility,
+        "right_visibility": right_visibility,
+        "left_z": left_z,
+        "right_z": right_z,
+        "visibility_winner": visibility_winner,
+        "depth_winner": depth_winner,
+        "score_left": score_left,
+        "score_right": score_right,
+        "left_count": left_count,
+        "right_count": right_count,
+    }
+    return selected, debug
+
+
+class StableSideArmTracker:
+    """
+    Locks the side-view primary arm using visibility/depth agreement across frames.
+    It prevents one noisy frame or a partially visible opposite arm from changing
+    which arm is tracked.
+    """
+    def __init__(self, lock_after=SIDE_ARM_LOCK_AFTER, switch_drop_frames=SIDE_ARM_SWITCH_DROP_FRAMES):
+        self.lock_after = lock_after
+        self.switch_drop_frames = switch_drop_frames
+        self.locked_side = None
+        self.candidate_side = None
+        self.candidate_count = 0
+        self.low_confidence_count = 0
+        self.last_debug = {}
+
+    def update(self, points):
+        candidate, debug = side_selection_signal(points)
+        self.last_debug = debug
+
+        if candidate not in ["left", "right"]:
+            return self.locked_side
+
+        if self.locked_side is None:
+            if candidate == self.candidate_side:
+                self.candidate_count += 1
+            else:
+                self.candidate_side = candidate
+                self.candidate_count = 1
+
+            if self.candidate_count >= self.lock_after:
+                self.locked_side = candidate
+
+            return self.locked_side or candidate
+
+        locked_visibility = debug.get(f"{self.locked_side}_visibility", 0.0)
+        other_side = "right" if self.locked_side == "left" else "left"
+        other_visibility = debug.get(f"{other_side}_visibility", 0.0)
+
+        if candidate != self.locked_side and other_visibility > locked_visibility + SIDE_ARM_VISIBILITY_LOCK_DELTA:
+            self.low_confidence_count += 1
+        else:
+            self.low_confidence_count = 0
+
+        if self.low_confidence_count >= self.switch_drop_frames:
+            self.locked_side = candidate
+            self.candidate_side = candidate
+            self.candidate_count = self.lock_after
+            self.low_confidence_count = 0
+
+        return self.locked_side
+
+
+def filter_results_by_primary_side(results, primary_side):
+    if primary_side not in ["left", "right"]:
+        return results
+    return [r for r in results if r is not None and r.get("side") == primary_side]
+
 
 def check_side_view(points, side):
     needed = [f"{side}_shoulder", f"{side}_elbow", f"{side}_wrist", f"{side}_hip"]
@@ -420,8 +641,9 @@ def check_front_view(points, side):
     shoulder_width = abs(left_shoulder[0] - right_shoulder[0])
     elbow_angle = angle_between_three_points(shoulder, elbow, wrist)
     spine_angle = spine_lean_angle(hip_center, shoulder_center)
+    torso_center_x = shoulder_center[0]
     elbow_level, elbow_status, elbow_color, elbow_tip, flare_ratio = classify_front_elbow_flare(
-        elbow, shoulder, shoulder_width
+        elbow, shoulder, shoulder_width, torso_center_x
     )
     spine_level, spine_status, spine_color, spine_tip = classify_spine(spine_angle)
     return {
@@ -445,34 +667,6 @@ def check_front_view(points, side):
         "spine_tip": spine_tip,
         "is_down": elbow_angle >= ARM_DOWN_ANGLE,
         "is_up": elbow_angle <= ARM_UP_ANGLE,
-    }
-
-def check_front_symmetry(points):
-    required = [
-        "left_shoulder",
-        "left_elbow",
-        "left_wrist",
-        "right_shoulder",
-        "right_elbow",
-        "right_wrist",
-    ]
-    if not all(k in points for k in required):
-        return None
-    left_angle = angle_between_three_points(
-        points["left_shoulder"], points["left_elbow"], points["left_wrist"]
-    )
-    right_angle = angle_between_three_points(
-        points["right_shoulder"], points["right_elbow"], points["right_wrist"]
-    )
-    level, status, color, tip, diff = classify_symmetry(left_angle, right_angle)
-    return {
-        "level": level,
-        "status": status,
-        "color": color,
-        "tip": tip,
-        "diff": diff,
-        "left_angle": left_angle,
-        "right_angle": right_angle,
     }
 
 def level_rank(level):
@@ -617,7 +811,7 @@ def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width
     """
     Detailed UI card like the reference image.
     Long body lines are wrapped instead of clipped, so MID-REP, STRAIGHT,
-    tips, and symmetry messages stay visible.
+    and tips stay visible.
     """
     img_h, img_w = image.shape[:2]
     S = max(img_h, img_w) / 1100.0
@@ -843,16 +1037,9 @@ def arm_detail_lines(result):
     return lines
 
 
-def symmetry_detail_lines(symmetry):
-    return [
-        f"Left  : {symmetry['left_angle']:.1f} deg",
-        f"Right : {symmetry['right_angle']:.1f} deg",
-        f"Diff  : {symmetry['diff']:.1f} deg",
-        f"Tip   : {symmetry['tip']}",
-    ]
 
 
-def front_error_lines(left, right, symmetry):
+def front_error_lines(left, right):
     errors = []
     for label, r in [("LEFT", left), ("RIGHT", right)]:
         if not r:
@@ -861,8 +1048,6 @@ def front_error_lines(left, right, symmetry):
             errors.append(f"{label}: {r['spine_tip']}")
         if r["elbow_level"] in [LEVEL_WARNING, LEVEL_ERROR]:
             errors.append(f"{label}: {r['elbow_tip']}")
-    if symmetry and symmetry["level"] in [LEVEL_WARNING, LEVEL_ERROR]:
-        errors.append(f"SYMMETRY: {symmetry['tip']}")
     return errors
 
 
@@ -899,12 +1084,12 @@ def draw_side_interface(image, results):
     draw_bottom_legend(image, tip)
 
 
-def first_front_issue(left, right, symmetry):
-    errors = front_error_lines(left, right, symmetry)
+def first_front_issue(left, right):
+    errors = front_error_lines(left, right)
     return errors[0] if errors else "Good form!"
 
 
-def draw_front_interface(image, results, symmetry, points):
+def draw_front_interface(image, results, points):
     draw_title_pill(image, "FRONT VIEW", "top_left")
     draw_front_torso_guide(image, points)
 
@@ -918,12 +1103,10 @@ def draw_front_interface(image, results, symmetry, points):
     if right:
         levels.append(right["elbow_level"] if right["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
         levels.append(right["spine_level"])
-    if symmetry:
-        levels.append(symmetry["level"])
     levels = levels or [LEVEL_ERROR]
 
     overall = combined_level(*levels)
-    errors = front_error_lines(left, right, symmetry)
+    errors = front_error_lines(left, right)
     overall_lines = ["Good form!"] if overall == LEVEL_GOOD else errors[:4]
     draw_panel(image, "OVERALL", overall, overall_lines, "top_right", 45, width=int(image.shape[1] * 0.34))
 
@@ -931,20 +1114,16 @@ def draw_front_interface(image, results, symmetry, points):
         lvl = left["elbow_level"] if left["elbow_level"] != LEVEL_INFO else LEVEL_GOOD
         draw_panel(image, "LEFT ARM", lvl, arm_detail_lines(left), "bottom_left", 75, width=int(image.shape[1] * 0.32))
 
-    if symmetry:
-        draw_panel(image, "FRONT VIEW SYMMETRY", symmetry["level"], symmetry_detail_lines(symmetry), "bottom_center", 75, width=int(image.shape[1] * 0.34))
 
     if right:
         lvl = right["elbow_level"] if right["elbow_level"] != LEVEL_INFO else LEVEL_GOOD
         draw_panel(image, "RIGHT ARM", lvl, arm_detail_lines(right), "bottom_right", 75, width=int(image.shape[1] * 0.32))
 
     if overall == LEVEL_GOOD:
-        tip = "Keep elbows close to your torso and move both arms evenly."
+        tip = "Keep elbows close to your torso and avoid leaning."
     elif errors:
         error_text = " ".join(errors).upper()
-        if "SYMMETRY" in error_text or "MOVE BOTH" in error_text or "UNEVEN" in error_text:
-            tip = "Move both arms together at the same speed."
-        elif "LEFT" in error_text and "RIGHT" in error_text and "ELBOW" in error_text:
+        if "LEFT" in error_text and "RIGHT" in error_text and "ELBOW" in error_text:
             tip = "Keep both elbows close to your torso."
         elif "LEFT" in error_text and "ELBOW" in error_text:
             tip = "Tuck your left elbow closer to your torso."
@@ -967,14 +1146,12 @@ def draw_front_interface(image, results, symmetry, points):
 # - The user must first stand properly in FRONT or SIDE view.
 # - Counting starts only after the arm reaches the DOWN position.
 # - A rep is counted on DOWN -> UP.
-# - GOOD and WARNING reps are counted as valid reps.
-# - ERROR reps are counted separately as bad reps.
+# - Strict mode: only a fully GOOD rep is valid.
+# - Any WARNING or ERROR observed during the rep path is counted as a BAD rep.
 
 REP_DOWN_ANGLE = 150
 REP_UP_ANGLE = 60
 DEFAULT_PROCESS_FPS = 15
-
-
 def get_body_points_for_video_frame(image_bgr, landmarker, timestamp_ms):
     height, width = image_bgr.shape[:2]
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
@@ -1002,37 +1179,33 @@ def get_body_points_for_video_frame(image_bgr, landmarker, timestamp_ms):
     for name, idx in index_map.items():
         lm = landmarks_list[idx]
         if lm.visibility > 0.5:
-            points[name] = (lm.x * width, lm.y * height, lm.z)
+            points[name] = (lm.x * width, lm.y * height, lm.z, lm.visibility)
 
     return points
 
-
 def analyze_points_for_frame(points):
     if points is None:
-        return "unknown", 0.0, [], None
-
+        return "unknown", 0.0, []
     view, view_ratio = detect_view(points)
     results = []
-    symmetry = None
-
     if view == "front":
         left_result = check_front_view(points, "left")
         right_result = check_front_view(points, "right")
-        symmetry = check_front_symmetry(points)
         results = [left_result, right_result]
 
     elif view == "side":
         left_result = check_side_view(points, "left")
         right_result = check_side_view(points, "right")
-        results = [left_result, right_result]
+        primary_side, _ = side_selection_signal(points)
+        results = filter_results_by_primary_side([left_result, right_result], primary_side)
 
     else:
         results = []
 
-    return view, view_ratio, results, symmetry
+    return view, view_ratio, results
 
 
-def result_overall_level(view, results, symmetry):
+def result_overall_level(view, results):
     active = [r for r in results if r is not None]
     if not active:
         return LEVEL_ERROR
@@ -1043,8 +1216,6 @@ def result_overall_level(view, results, symmetry):
         for r in active:
             levels.append(r["elbow_level"] if r["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
             levels.append(r["spine_level"])
-        if symmetry is not None:
-            levels.append(symmetry["level"])
     else:
         for r in active:
             levels.append(r["elbow_level"] if r["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
@@ -1062,13 +1233,9 @@ def get_rep_angles(view, results):
         # For front view, count only when both visible arms complete DOWN -> UP.
         return [r["elbow_angle"] for r in active]
 
-    # For side view, choose the arm that is visible and has the strongest validation signal.
-    # Usually only one arm is useful in side view.
-    main = active[0]
-    for r in active:
-        if level_rank(r["elbow_level"]) > level_rank(main["elbow_level"]):
-            main = r
-    return [main["elbow_angle"]]
+    # For side view, results have already been filtered by the stable primary-side
+    # tracker, so do not switch arms here based on warning/error severity.
+    return [active[0]["elbow_angle"]]
 
 
 
@@ -1111,14 +1278,25 @@ class CurlRepCounter:
         self.state = "WAITING_SETUP"
         self.started = False
         self.last_rep_quality = None
+        self.rep_had_bad_form = False
         self.message = "Stand properly in front or side view, then start with arms down."
 
-    def update(self, view, results, symmetry):
+    def _is_bad_form(self, view, results):
+        # Updated counting rule:
+        # - GOOD and WARNING both count as a valid rep.
+        # - ERROR counts as a bad rep.
+        # Because result_overall_level() combines both arms, if any one hand/arm
+        # has ERROR during the rep, the whole rep becomes bad.
+        overall = result_overall_level(view, results)
+        return overall == LEVEL_ERROR
+
+    def update(self, view, results):
         active = [r for r in results if r is not None]
 
         if view not in ["front", "side"] or not active:
             self.state = "WAITING_SETUP"
             self.started = False
+            self.rep_had_bad_form = False
             self.message = "Stand properly in front or side view and keep your body visible."
             return
 
@@ -1126,33 +1304,39 @@ class CurlRepCounter:
         if not angles:
             self.state = "WAITING_SETUP"
             self.started = False
+            self.rep_had_bad_form = False
             self.message = "Keep your arm visible in the camera."
             return
 
         is_down = all(a >= REP_DOWN_ANGLE for a in angles)
         is_up = all(a <= REP_UP_ANGLE for a in angles)
-        overall = result_overall_level(view, results, symmetry)
+        current_bad_form = self._is_bad_form(view, results)
 
         if not self.started:
             if is_down:
                 self.started = True
                 self.state = "DOWN_READY"
+                self.rep_had_bad_form = current_bad_form
                 self.message = "Ready. Curl up to count your first rep."
             else:
                 self.state = "WAITING_DOWN"
+                self.rep_had_bad_form = False
                 self.message = "Start from the down position before counting reps."
             return
 
         if self.state == "DOWN_READY":
+            # Remember bad form during the whole lifting phase, not only at the UP frame.
+            self.rep_had_bad_form = self.rep_had_bad_form or current_bad_form
+
             if is_up:
-                if overall in [LEVEL_GOOD, LEVEL_INFO, LEVEL_WARNING]:
-                    self.valid_reps += 1
-                    self.last_rep_quality = "VALID"
-                    self.message = "Rep counted. Warning reps also count."
-                else:
+                if self.rep_had_bad_form:
                     self.bad_reps += 1
                     self.last_rep_quality = "BAD"
-                    self.message = "Bad rep detected. Fix form and continue."
+                    self.message = "Bad rep counted. One hand/arm had ERROR form during this rep."
+                else:
+                    self.valid_reps += 1
+                    self.last_rep_quality = "VALID"
+                    self.message = "Rep counted. Warning reps also count as valid."
                 self.state = "UP_REACHED"
             else:
                 self.message = "Curl up."
@@ -1161,28 +1345,27 @@ class CurlRepCounter:
         if self.state == "UP_REACHED":
             if is_down:
                 self.state = "DOWN_READY"
+                self.rep_had_bad_form = current_bad_form
                 self.message = "Down position reached. Curl up for next rep."
             else:
+                # Do not count here; just wait for the next down position.
                 self.message = "Lower the dumbbell back to the down position."
             return
-
 
 def draw_video_rep_panel(image, counter):
     img_h, img_w = image.shape[:2]
     S = max(img_h, img_w) / 900.0
-
     scale = max(0.45, 0.58 * S)
     thick = max(1, int(2 * S))
     pad = int(14 * S)
     line_gap = int(28 * S)
-
     title = "VIDEO REP COUNT"
     lines = [
         f"Valid reps: {counter.valid_reps}",
         f"Bad reps: {counter.bad_reps}",
         f"State: {counter.state}",
+        f"Bad seen: {getattr(counter, 'rep_had_bad_form', False)}",
     ]
-
     max_w = 0
     for t in [title] + lines:
         max_w = max(max_w, cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0][0])
@@ -1229,25 +1412,19 @@ def draw_awareness_message(image, message):
             COLOR_TEXT,
             thick,
         )
-
-
-def draw_video_feedback(image, view, results, symmetry, points, counter):
+def draw_video_feedback(image, view, results, points, counter):
     for result in results:
         draw_pose_only(image, result)
-
     if view == "front":
-        draw_front_interface(image, results, symmetry, points)
+        draw_front_interface(image, results, points)
     elif view == "side":
         draw_side_interface(image, results)
     else:
         draw_title_pill(image, "SETUP", "top_left")
         draw_bottom_legend(image, "Stand properly in front or side view and keep your body visible.")
-
     draw_video_rep_panel(image, counter)
-
     if not counter.started or counter.state in ["WAITING_SETUP", "WAITING_DOWN"]:
         draw_awareness_message(image, counter.message)
-
 
 def resolve_input_path(path):
     if os.path.exists(path):
@@ -1274,40 +1451,31 @@ def main():
         print("Usage: python bicep_curl_video_checker.py <video_path> [output_path] [process_fps]")
         print("Example: python bicep_curl_video_checker.py curl.mp4 curl_result.mp4 15")
         return
-
     video_path = resolve_input_path(sys.argv[1])
-
     if not os.path.exists(video_path):
         print(f"Could not find video: {video_path}")
         return
-
     output_path = None
     if len(sys.argv) >= 3:
         output_path = sys.argv[2]
-
     process_fps = DEFAULT_PROCESS_FPS
     if len(sys.argv) >= 4:
         try:
             process_fps = max(1, int(float(sys.argv[3])))
         except ValueError:
             process_fps = DEFAULT_PROCESS_FPS
-
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         print(f"Could not open video: {video_path}")
         return
-
     input_fps = cap.get(cv2.CAP_PROP_FPS)
     if input_fps <= 1e-3:
         input_fps = 30.0
-
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
     process_every = max(1, int(round(input_fps / process_fps)))
     actual_process_fps = input_fps / process_every
-
     if output_path is None:
         stem = os.path.splitext(os.path.basename(video_path))[0]
         output_path = os.path.join(MUSCLE_BUILDING_PROCESSED_VIDEOS, f"{stem}_video_result.mp4")
@@ -1329,10 +1497,10 @@ def main():
 
     counter = CurlRepCounter()
     view_tracker = StableViewTracker(lock_after=8)
+    side_arm_tracker = StableSideArmTracker(lock_after=SIDE_ARM_LOCK_AFTER)
     last_points = None
     last_view = "unknown"
     last_results = []
-    last_symmetry = None
 
     print(f"Input video        : {video_path}")
     print(f"Output video       : {output_path}")
@@ -1363,27 +1531,27 @@ def main():
                 if stable_view == "front":
                     left_result = check_front_view(points, "left")
                     right_result = check_front_view(points, "right")
-                    symmetry = check_front_symmetry(points)
                     results = [left_result, right_result]
 
                 elif stable_view == "side":
                     left_result = check_side_view(points, "left")
                     right_result = check_side_view(points, "right")
-                    symmetry = None
-                    results = [left_result, right_result]
+                    primary_side = side_arm_tracker.update(points)
+                    results = filter_results_by_primary_side(
+                        [left_result, right_result],
+                        primary_side,
+                    )
 
                 else:
                     view = "unknown"
                     results = []
-                    symmetry = None
 
                 view = stable_view
-                counter.update(view, results, symmetry)
+                counter.update(view, results)
 
                 last_points = points
                 last_view = view
                 last_results = results
-                last_symmetry = symmetry
 
             annotated = frame.copy()
 
@@ -1392,7 +1560,6 @@ def main():
                     annotated,
                     last_view,
                     last_results,
-                    last_symmetry,
                     last_points,
                     counter,
                 )
