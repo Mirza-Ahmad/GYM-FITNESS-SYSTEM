@@ -14,6 +14,26 @@ Updates:
 - Front elbow flare uses center-line outward distance from torso.
 - Front elbow flare thresholds: GOOD <= 0.10, MINOR/WARNING <= 0.18, ERROR > 0.18.
 - Video rep counting is strict: any WARNING or ERROR during a rep is counted as BAD.
+STABILITY UPDATE (front-view flare false positives):
+- Root cause found: flare_ratio = outward_px / shoulder_width_px is extremely
+  sensitive when shoulder_width_px is small (partial rotation, distance from
+  camera, momentary landmark noise). A 60-80px shoulder width turns a few
+  pixels of jitter into a large ratio swing, crossing GOOD -> ERROR even when
+  the person's real-world form hasn't changed.
+- Fix: shoulder width is now smoothed with an EMA (FrontFormStabilizer) and a
+  minimum-reliable-width guard falls back to the stabilized width whenever the
+  raw per-frame width collapses. flare_ratio itself is also smoothed with an
+  EMA before thresholding, so a brief noisy stretch cannot flip the
+  classification by itself.
+- Rep validity is no longer decided by a small fixed frame count
+  (BAD_FORM_CONSECUTIVE_ERROR_FRAMES), which was effectively equivalent to a
+  single ~200ms glitch at 15fps and scaled inconsistently with process_fps.
+  It is now decided by elapsed time: a rep is BAD only if an ERROR condition
+  is sustained continuously for CONTINUOUS_ERROR_BAD_MS, OR if ERROR time
+  makes up at least ERROR_RATIO_BAD of the active (non-DOWN) curl time.
+- Low-confidence frames (small/unreliable shoulder width or low landmark
+  visibility) are capped at WARNING instead of ERROR, since we cannot be
+  confident enough in a noisy frame to invalidate a whole rep from it.
 """
 import sys
 import math
@@ -52,8 +72,48 @@ ARM_UP_ANGLE = 30
 SPINE_MAX_LEAN = 12
 ELBOW_CENTER_RATIO = 0.12
 ELBOW_MINOR_RATIO = 0.25
-FRONT_FLARE_GOOD_RATIO = 0.20
-FRONT_FLARE_MINOR_RATIO = 0.25
+# Front elbow flare thresholds for video counting.
+# GOOD <= 0.22, WARNING <= 0.32, ERROR > 0.32.
+# The previous 0.25 ERROR threshold was too sensitive and marked nearly
+# every front-view curl as BAD.
+FRONT_FLARE_GOOD_RATIO = 0.22
+FRONT_FLARE_MINOR_RATIO = 0.32
+# ---------------------------------------------------------------------------
+# Front-view measurement stability settings (new)
+# ---------------------------------------------------------------------------
+# EMA weight applied to each new raw shoulder-width sample. Lower = smoother/
+# slower to react, higher = follows the raw signal more closely.
+SHOULDER_WIDTH_SMOOTHING_ALPHA = 0.25
+# EMA weight applied to each new raw flare-ratio sample.
+FLARE_SMOOTHING_ALPHA = 0.35
+# If the raw shoulder width in a frame drops below this fraction of the frame
+# width, it's treated as unreliable and the stabilized width is used instead.
+MIN_RELIABLE_SHOULDER_WIDTH_RATIO = 0.10
+# If raw shoulder width drops more than this fraction below the stabilized
+# value, it's also treated as an unreliable/rotated-frame reading.
+MIN_RELIABLE_SHOULDER_WIDTH_DROP = 0.70
+# Landmark visibility below this is considered low-confidence for flare calc.
+LOW_VISIBILITY_THRESHOLD = 0.65
+# Front-view left/right synchronization / symmetry thresholds.
+# Single noisy frames should not make a rep bad; the counter below requires
+# a sustained duration of ERROR before classifying the whole rep as BAD.
+FRONT_SYMMETRY_ANGLE_GOOD_DEG = 18
+FRONT_SYMMETRY_ANGLE_MINOR_DEG = 35
+FRONT_SYMMETRY_WRIST_GOOD_RATIO = 0.12
+FRONT_SYMMETRY_WRIST_MINOR_RATIO = 0.25
+FRONT_SYMMETRY_MIN_ACTIVE_ANGLE = 65
+FRONT_SYMMETRY_MAX_ACTIVE_ANGLE = 145
+# ---------------------------------------------------------------------------
+# Rep-validity timing settings (replaces the old fixed frame-count rule)
+# ---------------------------------------------------------------------------
+# A rep is BAD if ERROR persists continuously for at least this many ms.
+CONTINUOUS_ERROR_BAD_MS = 350
+# A rep is also BAD if ERROR time makes up at least this fraction of the
+# active (non-DOWN) curling time, once enough active time has accumulated.
+ERROR_RATIO_BAD = 0.30
+# Minimum active curl time (ms) required before the ratio rule is evaluated,
+# so a rep that's barely started isn't judged on too little data.
+MIN_ACTIVE_MS_FOR_RATIO_CHECK = 250
 SIDE_VIEW_MAX_SHOULDER_WIDTH_RATIO = 0.16
 FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO = 0.22
 SIDE_DEPTH_MIN_Z_DIFF = 0.18
@@ -214,70 +274,138 @@ def classify_side_elbow(signed_ratio, elbow_angle, elbow, shoulder, hip, side_fa
     status = "TOO FAR FORWARD" if direction == "forward" else "TOO FAR BACKWARD"
     return LEVEL_ERROR, status, COLOR_BAD, f"Elbow {direction} too far ({phase})", elbow_depth_offset
 
-def classify_front_elbow_flare(elbow, shoulder, shoulder_width, torso_center_x):
+# ---------------------------------------------------------------------------
+# Front-view elbow flare: stabilization helpers (new)
+# ---------------------------------------------------------------------------
+class FrontFormStabilizer:
+    """
+    Holds per-video running state that stabilizes the front-view flare
+    calculation across frames:
+
+    1. shoulder_width EMA: raw per-frame shoulder width is noisy (partial
+       rotation, distance changes, landmark jitter). A small width acts as a
+       tiny denominator and blows up flare_ratio for a normal few-pixel
+       offset. We keep a smoothed "stable" width and fall back to it whenever
+       the raw width looks unreliable (too small vs. frame size, or a big
+       sudden drop vs. the stabilized value).
+
+    2. flare_ratio EMA per side: even with a stabilized width, a single noisy
+       frame can nudge the ratio near a threshold. Smoothing the ratio itself
+       means a brief spike doesn't flip GOOD/WARNING/ERROR by itself.
+    """
+
+    def __init__(
+        self,
+        width_alpha=SHOULDER_WIDTH_SMOOTHING_ALPHA,
+        flare_alpha=FLARE_SMOOTHING_ALPHA,
+    ):
+        self.width_alpha = width_alpha
+        self.flare_alpha = flare_alpha
+        self.stable_shoulder_width = None
+        self.flare_ema = {"left": None, "right": None}
+
+    def update_shoulder_width(self, raw_width):
+        """Call once per processed frame (not once per side)."""
+        if raw_width is None or raw_width <= 1e-6:
+            return self.stable_shoulder_width
+        if self.stable_shoulder_width is None:
+            self.stable_shoulder_width = raw_width
+        else:
+            self.stable_shoulder_width = (
+                self.width_alpha * raw_width
+                + (1 - self.width_alpha) * self.stable_shoulder_width
+            )
+        return self.stable_shoulder_width
+
+    def effective_width(self, raw_width, frame_width):
+        """Return the width to actually use for this frame's flare calc."""
+        stable = self.stable_shoulder_width
+        if stable is None or stable <= 1e-6:
+            return raw_width
+        min_reliable = max(frame_width * MIN_RELIABLE_SHOULDER_WIDTH_RATIO, 1.0)
+        if raw_width < min_reliable or raw_width < stable * MIN_RELIABLE_SHOULDER_WIDTH_DROP:
+            return stable
+        return raw_width
+
+    def is_width_low_confidence(self, raw_width, frame_width):
+        stable = self.stable_shoulder_width
+        min_reliable = max(frame_width * MIN_RELIABLE_SHOULDER_WIDTH_RATIO, 1.0)
+        if raw_width < min_reliable:
+            return True
+        if stable is not None and raw_width < stable * MIN_RELIABLE_SHOULDER_WIDTH_DROP:
+            return True
+        return False
+
+    def smooth_flare(self, side, raw_ratio):
+        prev = self.flare_ema.get(side)
+        if prev is None:
+            smoothed = raw_ratio
+        else:
+            smoothed = self.flare_alpha * raw_ratio + (1 - self.flare_alpha) * prev
+        self.flare_ema[side] = smoothed
+        return smoothed
+
+    def reset(self):
+        self.stable_shoulder_width = None
+        self.flare_ema = {"left": None, "right": None}
+
+
+def compute_front_flare_ratio(elbow, shoulder, shoulder_width, torso_center_x):
     """
     Front-view elbow flare using the body center line.
 
-    Previous issue:
-    The old side-specific logic used left/right names. In a front camera,
-    MediaPipe's anatomical LEFT/RIGHT can appear mirrored on the image, so the
-    outward direction was reversed. Because of that, a clearly flared elbow could
-    still get flare_ratio = 0.00 and stay GREEN.
-
-    New logic:
-    Compare how far the elbow is from the body center compared with the shoulder.
-    If the elbow is farther away from the body center than the shoulder, it is
-    flaring outward.
+    Compare how far the elbow is from the body center compared with the
+    shoulder. If the elbow is farther away from the body center than the
+    shoulder, it is flaring outward.
 
         shoulder_from_center = abs(shoulder.x - torso_center_x)
         elbow_from_center    = abs(elbow.x - torso_center_x)
         flare_ratio = max(0, elbow_from_center - shoulder_from_center) / shoulder_width
-
-    Thresholds:
-      GOOD    <= 0.10
-      WARNING <= 0.18
-      ERROR   > 0.18
-
-    Example:
-      shoulder width 300 px:
-      GOOD <= 30 px outward
-      WARNING <= 54 px outward
-      ERROR > 54 px outward
     """
     if shoulder_width < 1e-9:
-        return LEVEL_ERROR, "UNKNOWN", COLOR_BAD, "Could not validate elbow flare", 0.0
-
+        return 0.0
     shoulder_from_center = abs(shoulder[0] - torso_center_x)
     elbow_from_center = abs(elbow[0] - torso_center_x)
-
     elbow_outward_distance = max(0.0, elbow_from_center - shoulder_from_center)
-    flare_ratio = elbow_outward_distance / shoulder_width
+    return elbow_outward_distance / shoulder_width
 
+
+def classify_flare_level(flare_ratio, low_confidence=False):
+    """
+    Thresholds:
+      GOOD    <= FRONT_FLARE_GOOD_RATIO
+      WARNING <= FRONT_FLARE_MINOR_RATIO
+      ERROR   > FRONT_FLARE_MINOR_RATIO
+
+    When the reading is low-confidence (small/unreliable shoulder width or
+    low landmark visibility), an over-threshold reading is capped at WARNING
+    instead of ERROR: we are not confident enough in a single noisy frame to
+    invalidate a whole rep from it.
+    """
     if flare_ratio <= FRONT_FLARE_GOOD_RATIO:
-        return (
-            LEVEL_GOOD,
-            "ELBOW CLOSE",
-            COLOR_GOOD,
-            "Elbow close to torso",
-            flare_ratio,
-        )
+        return LEVEL_GOOD, "ELBOW CLOSE", COLOR_GOOD, "Elbow close to torso"
 
     if flare_ratio <= FRONT_FLARE_MINOR_RATIO:
+        return LEVEL_WARNING, "SLIGHT FLARE", COLOR_WARN, "Keep elbow closer to torso"
+
+    if low_confidence:
         return (
             LEVEL_WARNING,
-            "SLIGHT FLARE",
+            "POSSIBLE FLARE (LOW CONF)",
             COLOR_WARN,
-            "Keep elbow closer to torso",
-            flare_ratio,
+            "Uncertain reading (adjust camera angle/distance)",
         )
 
-    return (
-        LEVEL_ERROR,
-        "ELBOW FLARED",
-        COLOR_BAD,
-        "Keep elbow close to torso",
-        flare_ratio,
-    )
+    return LEVEL_ERROR, "ELBOW FLARED", COLOR_BAD, "Keep elbow close to torso"
+
+
+def classify_front_elbow_flare(elbow, shoulder, shoulder_width, torso_center_x, low_confidence=False):
+    """Backward-compatible single-call wrapper (no smoothing/stabilizer)."""
+    if shoulder_width < 1e-9:
+        return LEVEL_ERROR, "UNKNOWN", COLOR_BAD, "Could not validate elbow flare", 0.0
+    flare_ratio = compute_front_flare_ratio(elbow, shoulder, shoulder_width, torso_center_x)
+    level, status, color, tip = classify_flare_level(flare_ratio, low_confidence=low_confidence)
+    return level, status, color, tip, flare_ratio
 
 def detect_view(points):
     required = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
@@ -615,7 +743,7 @@ def check_side_view(points, side):
         "is_up": elbow_angle <= ARM_UP_ANGLE,
     }
 
-def check_front_view(points, side):
+def check_front_view(points, side, shoulder_width_override=None, low_confidence=False, flare_stabilizer=None):
     required = [
         "left_shoulder",
         "right_shoulder",
@@ -638,12 +766,28 @@ def check_front_view(points, side):
     right_hip = points["right_hip"]
     shoulder_center = midpoint(left_shoulder, right_shoulder)
     hip_center = midpoint(left_hip, right_hip)
-    shoulder_width = abs(left_shoulder[0] - right_shoulder[0])
+    raw_shoulder_width = abs(left_shoulder[0] - right_shoulder[0])
+    shoulder_width = shoulder_width_override if shoulder_width_override else raw_shoulder_width
     elbow_angle = angle_between_three_points(shoulder, elbow, wrist)
     spine_angle = spine_lean_angle(hip_center, shoulder_center)
     torso_center_x = shoulder_center[0]
-    elbow_level, elbow_status, elbow_color, elbow_tip, flare_ratio = classify_front_elbow_flare(
-        elbow, shoulder, shoulder_width, torso_center_x
+
+    shoulder_vis = landmark_visibility(points, f"{side}_shoulder")
+    elbow_vis = landmark_visibility(points, f"{side}_elbow")
+    side_low_confidence = (
+        low_confidence
+        or shoulder_vis < LOW_VISIBILITY_THRESHOLD
+        or elbow_vis < LOW_VISIBILITY_THRESHOLD
+    )
+
+    raw_flare_ratio = compute_front_flare_ratio(elbow, shoulder, shoulder_width, torso_center_x)
+    if flare_stabilizer is not None:
+        flare_ratio = flare_stabilizer.smooth_flare(side, raw_flare_ratio)
+    else:
+        flare_ratio = raw_flare_ratio
+
+    elbow_level, elbow_status, elbow_color, elbow_tip = classify_flare_level(
+        flare_ratio, low_confidence=side_low_confidence
     )
     spine_level, spine_status, spine_color, spine_tip = classify_spine(spine_angle)
     return {
@@ -656,7 +800,10 @@ def check_front_view(points, side):
         "elbow_angle": elbow_angle,
         "spine_angle": spine_angle,
         "shoulder_width": shoulder_width,
+        "raw_shoulder_width": raw_shoulder_width,
         "flare_ratio": flare_ratio,
+        "raw_flare_ratio": raw_flare_ratio,
+        "low_confidence": side_low_confidence,
         "elbow_level": elbow_level,
         "elbow_status": elbow_status,
         "elbow_color": elbow_color,
@@ -668,6 +815,85 @@ def check_front_view(points, side):
         "is_down": elbow_angle >= ARM_DOWN_ANGLE,
         "is_up": elbow_angle <= ARM_UP_ANGLE,
     }
+
+
+
+def classify_front_arm_symmetry(left, right):
+    """Validate left/right arm synchronization in front view.
+
+    This is intentionally active only during the curl path, not at the fully
+    down position. MediaPipe can give one arm a noisy angle near the bottom,
+    and a single noisy frame should not turn a good rep into BAD.
+    """
+    if not left or not right:
+        return LEVEL_GOOD, "SYMMETRY OK", COLOR_GOOD, "Both arms visible", 0.0, 0.0
+
+    left_angle = left.get("elbow_angle", 180.0)
+    right_angle = right.get("elbow_angle", 180.0)
+
+    # Do not judge symmetry when both arms are fully down or outside the
+    # meaningful curl path. This prevents false BAD reps at setup/bottom.
+    both_down = left_angle >= REP_DOWN_ANGLE and right_angle >= REP_DOWN_ANGLE
+    both_not_active = (
+        left_angle > FRONT_SYMMETRY_MAX_ACTIVE_ANGLE
+        and right_angle > FRONT_SYMMETRY_MAX_ACTIVE_ANGLE
+    )
+    if both_down or both_not_active:
+        return LEVEL_GOOD, "SYMMETRY OK", COLOR_GOOD, "Symmetry ignored near down position", 0.0, 0.0
+
+    # If one arm is fully up and the other is still low/mid, that is a real
+    # synchronization problem. Otherwise use angle and wrist-height difference.
+    angle_diff = abs(left_angle - right_angle)
+
+    shoulder_width = max(left.get("shoulder_width", 0.0), right.get("shoulder_width", 0.0), 1e-9)
+    wrist_y_diff_ratio = abs(left["wrist"][1] - right["wrist"][1]) / shoulder_width
+
+    if (
+        angle_diff > FRONT_SYMMETRY_ANGLE_MINOR_DEG
+        or wrist_y_diff_ratio > FRONT_SYMMETRY_WRIST_MINOR_RATIO
+    ):
+        return (
+            LEVEL_ERROR,
+            "ASYMMETRIC CURL",
+            COLOR_BAD,
+            "Curl both arms together at the same height and speed",
+            angle_diff,
+            wrist_y_diff_ratio,
+        )
+
+    if (
+        angle_diff > FRONT_SYMMETRY_ANGLE_GOOD_DEG
+        or wrist_y_diff_ratio > FRONT_SYMMETRY_WRIST_GOOD_RATIO
+    ):
+        return (
+            LEVEL_WARNING,
+            "SLIGHT ASYMMETRY",
+            COLOR_WARN,
+            "Try to curl both arms together",
+            angle_diff,
+            wrist_y_diff_ratio,
+        )
+
+    return LEVEL_GOOD, "SYMMETRY OK", COLOR_GOOD, "Both arms synchronized", angle_diff, wrist_y_diff_ratio
+
+
+def apply_front_symmetry(results):
+    left = result_by_side(results, "left")
+    right = result_by_side(results, "right")
+    level, status, color, tip, angle_diff, wrist_ratio = classify_front_arm_symmetry(left, right)
+
+    for r in results:
+        if not r:
+            continue
+        r["symmetry_level"] = level
+        r["symmetry_status"] = status
+        r["symmetry_color"] = color
+        r["symmetry_tip"] = tip
+        r["symmetry_angle_diff"] = angle_diff
+        r["symmetry_wrist_ratio"] = wrist_ratio
+
+    return results
+
 
 def level_rank(level):
     if level == LEVEL_ERROR:
@@ -1031,7 +1257,16 @@ def arm_detail_lines(result):
         f"Tip   : {tip_text}",
     ]
     if result.get("view") == "front":
-        lines.append(f"(flare ratio: {result['flare_ratio']:.2f} | shoulder width: {result['shoulder_width']:.0f}px)")
+        if "symmetry_level" in result:
+            lines.append(
+                f"Sym   : {result['symmetry_status']} [{result['symmetry_level']}] "
+                f"angle diff {result['symmetry_angle_diff']:.1f} deg | wrist {result['symmetry_wrist_ratio']:.2f}"
+            )
+        conf_tag = " [low-conf]" if result.get("low_confidence") else ""
+        lines.append(
+            f"(flare ratio: {result['flare_ratio']:.2f} raw {result.get('raw_flare_ratio', result['flare_ratio']):.2f} | "
+            f"shoulder width: {result['shoulder_width']:.0f}px{conf_tag})"
+        )
     else:
         lines.append(f"(signed ratio: {result['signed_ratio']:+.2f} | torso: {result['torso_length']:.0f}px)")
     return lines
@@ -1048,6 +1283,11 @@ def front_error_lines(left, right):
             errors.append(f"{label}: {r['spine_tip']}")
         if r["elbow_level"] in [LEVEL_WARNING, LEVEL_ERROR]:
             errors.append(f"{label}: {r['elbow_tip']}")
+
+    symmetry_source = left or right
+    if symmetry_source and symmetry_source.get("symmetry_level") in [LEVEL_WARNING, LEVEL_ERROR]:
+        errors.append(f"BOTH: {symmetry_source.get('symmetry_tip', 'Curl both arms together')}")
+
     return errors
 
 
@@ -1100,9 +1340,11 @@ def draw_front_interface(image, results, points):
     if left:
         levels.append(left["elbow_level"] if left["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
         levels.append(left["spine_level"])
+        levels.append(left.get("symmetry_level", LEVEL_GOOD))
     if right:
         levels.append(right["elbow_level"] if right["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
         levels.append(right["spine_level"])
+        levels.append(right.get("symmetry_level", LEVEL_GOOD))
     levels = levels or [LEVEL_ERROR]
 
     overall = combined_level(*levels)
@@ -1137,8 +1379,6 @@ def draw_front_interface(image, results, points):
         tip = "Fix the highlighted issue and keep your form controlled."
 
     draw_bottom_legend(image, tip)
-
-
 # =========================
 # VIDEO MODE ADDITIONS
 # =========================
@@ -1147,7 +1387,11 @@ def draw_front_interface(image, results, points):
 # - Counting starts only after the arm reaches the DOWN position.
 # - A rep is counted on DOWN -> UP.
 # - Strict mode: only a fully GOOD rep is valid.
-# - Any WARNING or ERROR observed during the rep path is counted as a BAD rep.
+# - A rep is BAD only if ERROR form is sustained for a meaningful duration
+#   (CONTINUOUS_ERROR_BAD_MS) or makes up a meaningful share of the active
+#   curl time (ERROR_RATIO_BAD) -- see CurlRepCounter below. This replaces
+#   the old fixed-frame-count rule, which was effectively a single ~200ms
+#   glitch at 15fps and scaled inconsistently with process_fps.
 
 REP_DOWN_ANGLE = 150
 REP_UP_ANGLE = 60
@@ -1183,15 +1427,36 @@ def get_body_points_for_video_frame(image_bgr, landmarker, timestamp_ms):
 
     return points
 
-def analyze_points_for_frame(points):
+def analyze_points_for_frame(points, frame_width=None, front_stabilizer=None):
     if points is None:
         return "unknown", 0.0, []
     view, view_ratio = detect_view(points)
     results = []
     if view == "front":
-        left_result = check_front_view(points, "left")
-        right_result = check_front_view(points, "right")
-        results = [left_result, right_result]
+        left_shoulder = points.get("left_shoulder")
+        right_shoulder = points.get("right_shoulder")
+        eff_width = None
+        low_conf = True
+        if left_shoulder is not None and right_shoulder is not None:
+            raw_width = abs(left_shoulder[0] - right_shoulder[0])
+            fw = frame_width if frame_width else raw_width / max(FRONT_VIEW_MIN_SHOULDER_WIDTH_RATIO, 1e-6)
+            if front_stabilizer is not None:
+                front_stabilizer.update_shoulder_width(raw_width)
+                eff_width = front_stabilizer.effective_width(raw_width, fw)
+                low_conf = front_stabilizer.is_width_low_confidence(raw_width, fw)
+            else:
+                eff_width = raw_width
+                low_conf = False
+
+        left_result = check_front_view(
+            points, "left", shoulder_width_override=eff_width,
+            low_confidence=low_conf, flare_stabilizer=front_stabilizer,
+        )
+        right_result = check_front_view(
+            points, "right", shoulder_width_override=eff_width,
+            low_confidence=low_conf, flare_stabilizer=front_stabilizer,
+        )
+        results = apply_front_symmetry([left_result, right_result])
 
     elif view == "side":
         left_result = check_side_view(points, "left")
@@ -1216,6 +1481,7 @@ def result_overall_level(view, results):
         for r in active:
             levels.append(r["elbow_level"] if r["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
             levels.append(r["spine_level"])
+            levels.append(r.get("symmetry_level", LEVEL_GOOD))
     else:
         for r in active:
             levels.append(r["elbow_level"] if r["elbow_level"] != LEVEL_INFO else LEVEL_GOOD)
@@ -1272,6 +1538,22 @@ class StableViewTracker:
         return self.locked_view or detected_view
 
 class CurlRepCounter:
+    """
+    Rep validity is decided by elapsed time, not a fixed frame count:
+
+    - A rep is BAD if ERROR form is sustained continuously for at least
+      CONTINUOUS_ERROR_BAD_MS milliseconds while the arm is active
+      (not in the DOWN position).
+    - A rep is also BAD if, once at least MIN_ACTIVE_MS_FOR_RATIO_CHECK ms of
+      active curling time has passed, ERROR time makes up at least
+      ERROR_RATIO_BAD of that active time.
+    - WARNING never makes a rep bad by itself.
+    - ERROR at the DOWN position is ignored (setup/bottom frames are noisy
+      and shouldn't decide rep quality).
+
+    This makes the judgment independent of process_fps (unlike counting a
+    fixed number of frames) and tolerant of brief, isolated noisy frames.
+    """
     def __init__(self):
         self.valid_reps = 0
         self.bad_reps = 0
@@ -1279,24 +1561,68 @@ class CurlRepCounter:
         self.started = False
         self.last_rep_quality = None
         self.rep_had_bad_form = False
+        self.active_ms_in_rep = 0.0
+        self.error_ms_in_rep = 0.0
+        self.continuous_error_ms = 0.0
+        self.max_continuous_error_ms = 0.0
+        self.last_update_ts = None
         self.message = "Stand properly in front or side view, then start with arms down."
 
-    def _is_bad_form(self, view, results):
-        # Updated counting rule:
-        # - GOOD and WARNING both count as a valid rep.
-        # - ERROR counts as a bad rep.
-        # Because result_overall_level() combines both arms, if any one hand/arm
-        # has ERROR during the rep, the whole rep becomes bad.
+    def _is_error_form(self, view, results):
+        """Only ERROR can make a rep bad. WARNING is still counted as valid."""
         overall = result_overall_level(view, results)
         return overall == LEVEL_ERROR
 
-    def update(self, view, results):
+    def _update_error_persistence(self, view, results, is_down, delta_ms):
+        """Time-based bad-form detection (see class docstring)."""
+        current_error = self._is_error_form(view, results)
+
+        if is_down:
+            self.continuous_error_ms = 0.0
+            return False
+
+        self.active_ms_in_rep += delta_ms
+
+        if current_error:
+            self.continuous_error_ms += delta_ms
+            self.error_ms_in_rep += delta_ms
+        else:
+            self.continuous_error_ms = 0.0
+
+        self.max_continuous_error_ms = max(
+            self.max_continuous_error_ms,
+            self.continuous_error_ms,
+        )
+
+        bad_by_continuous = self.continuous_error_ms >= CONTINUOUS_ERROR_BAD_MS
+        bad_by_ratio = (
+            self.active_ms_in_rep >= MIN_ACTIVE_MS_FOR_RATIO_CHECK
+            and (self.error_ms_in_rep / max(self.active_ms_in_rep, 1e-6)) >= ERROR_RATIO_BAD
+        )
+
+        return bad_by_continuous or bad_by_ratio
+
+    def _reset_rep_quality(self):
+        self.rep_had_bad_form = False
+        self.active_ms_in_rep = 0.0
+        self.error_ms_in_rep = 0.0
+        self.continuous_error_ms = 0.0
+        self.max_continuous_error_ms = 0.0
+
+    def update(self, view, results, timestamp_ms=None):
+        if self.last_update_ts is not None and timestamp_ms is not None:
+            delta_ms = max(0.0, timestamp_ms - self.last_update_ts)
+        else:
+            delta_ms = 0.0
+        if timestamp_ms is not None:
+            self.last_update_ts = timestamp_ms
+
         active = [r for r in results if r is not None]
 
         if view not in ["front", "side"] or not active:
             self.state = "WAITING_SETUP"
             self.started = False
-            self.rep_had_bad_form = False
+            self._reset_rep_quality()
             self.message = "Stand properly in front or side view and keep your body visible."
             return
 
@@ -1304,40 +1630,42 @@ class CurlRepCounter:
         if not angles:
             self.state = "WAITING_SETUP"
             self.started = False
-            self.rep_had_bad_form = False
+            self._reset_rep_quality()
             self.message = "Keep your arm visible in the camera."
             return
 
         is_down = all(a >= REP_DOWN_ANGLE for a in angles)
         is_up = all(a <= REP_UP_ANGLE for a in angles)
-        current_bad_form = self._is_bad_form(view, results)
 
         if not self.started:
             if is_down:
                 self.started = True
                 self.state = "DOWN_READY"
-                self.rep_had_bad_form = current_bad_form
+                self._reset_rep_quality()
                 self.message = "Ready. Curl up to count your first rep."
             else:
                 self.state = "WAITING_DOWN"
-                self.rep_had_bad_form = False
+                self._reset_rep_quality()
                 self.message = "Start from the down position before counting reps."
             return
 
         if self.state == "DOWN_READY":
-            # Remember bad form during the whole lifting phase, not only at the UP frame.
-            self.rep_had_bad_form = self.rep_had_bad_form or current_bad_form
+            # Track bad form only if ERROR is sustained for a meaningful
+            # duration or share of the rep. WARNING does not make the rep bad.
+            persistent_error = self._update_error_persistence(view, results, is_down, delta_ms)
+            self.rep_had_bad_form = self.rep_had_bad_form or persistent_error
 
             if is_up:
                 if self.rep_had_bad_form:
                     self.bad_reps += 1
                     self.last_rep_quality = "BAD"
-                    self.message = "Bad rep counted. One hand/arm had ERROR form during this rep."
+                    self.message = "Bad rep counted. ERROR form persisted during this rep."
                 else:
                     self.valid_reps += 1
                     self.last_rep_quality = "VALID"
-                    self.message = "Rep counted. Warning reps also count as valid."
+                    self.message = "Valid rep counted. Brief warnings/noisy frames were ignored."
                 self.state = "UP_REACHED"
+                self.continuous_error_ms = 0.0
             else:
                 self.message = "Curl up."
             return
@@ -1345,10 +1673,10 @@ class CurlRepCounter:
         if self.state == "UP_REACHED":
             if is_down:
                 self.state = "DOWN_READY"
-                self.rep_had_bad_form = current_bad_form
+                self._reset_rep_quality()
                 self.message = "Down position reached. Curl up for next rep."
             else:
-                # Do not count here; just wait for the next down position.
+                self.continuous_error_ms = 0.0
                 self.message = "Lower the dumbbell back to the down position."
             return
 
@@ -1360,11 +1688,16 @@ def draw_video_rep_panel(image, counter):
     pad = int(14 * S)
     line_gap = int(28 * S)
     title = "VIDEO REP COUNT"
+    active_ms = getattr(counter, "active_ms_in_rep", 0.0)
+    error_ms = getattr(counter, "error_ms_in_rep", 0.0)
+    error_ratio = (error_ms / active_ms) if active_ms > 1e-6 else 0.0
     lines = [
         f"Valid reps: {counter.valid_reps}",
         f"Bad reps: {counter.bad_reps}",
         f"State: {counter.state}",
         f"Bad seen: {getattr(counter, 'rep_had_bad_form', False)}",
+        f"Error streak: {getattr(counter, 'max_continuous_error_ms', 0.0):.0f}ms",
+        f"Error ratio: {error_ratio:.2f}",
     ]
     max_w = 0
     for t in [title] + lines:
@@ -1451,88 +1784,101 @@ def main():
         print("Usage: python bicep_curl_video_checker.py <video_path> [output_path] [process_fps]")
         print("Example: python bicep_curl_video_checker.py curl.mp4 curl_result.mp4 15")
         return
+
     video_path = resolve_input_path(sys.argv[1])
+
     if not os.path.exists(video_path):
         print(f"Could not find video: {video_path}")
         return
+
     output_path = None
     if len(sys.argv) >= 3:
         output_path = sys.argv[2]
+
     process_fps = DEFAULT_PROCESS_FPS
     if len(sys.argv) >= 4:
         try:
             process_fps = max(1, int(float(sys.argv[3])))
         except ValueError:
             process_fps = DEFAULT_PROCESS_FPS
+
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         print(f"Could not open video: {video_path}")
         return
+
     input_fps = cap.get(cv2.CAP_PROP_FPS)
     if input_fps <= 1e-3:
         input_fps = 30.0
+
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
     process_every = max(1, int(round(input_fps / process_fps)))
     actual_process_fps = input_fps / process_every
+
     if output_path is None:
         stem = os.path.splitext(os.path.basename(video_path))[0]
         output_path = os.path.join(MUSCLE_BUILDING_PROCESSED_VIDEOS, f"{stem}_video_result.mp4")
     elif os.path.isdir(output_path):
         stem = os.path.splitext(os.path.basename(video_path))[0]
         output_path = os.path.join(output_path, f"{stem}_video_result.mp4")
-
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(output_path, fourcc, input_fps, (width, height))
-
     model_path = ensure_model_downloaded()
     base_options = mp_python.BaseOptions(model_asset_path=model_path)
     options = mp_vision.PoseLandmarkerOptions(
         base_options=base_options,
         running_mode=mp_vision.RunningMode.VIDEO,
     )
-
     counter = CurlRepCounter()
     view_tracker = StableViewTracker(lock_after=8)
     side_arm_tracker = StableSideArmTracker(lock_after=SIDE_ARM_LOCK_AFTER)
+    front_stabilizer = FrontFormStabilizer()
     last_points = None
     last_view = "unknown"
     last_results = []
-
     print(f"Input video        : {video_path}")
     print(f"Output video       : {output_path}")
     print(f"Input FPS          : {input_fps:.2f}")
     print(f"Process every      : {process_every} frame(s)")
     print(f"Analysis FPS       : {actual_process_fps:.2f}")
     print(f"Total frames       : {total_frames}")
-
     frame_index = 0
-
     with mp_vision.PoseLandmarker.create_from_options(options) as landmarker:
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
-
             timestamp_ms = int((frame_index / input_fps) * 1000)
-
             if frame_index % process_every == 0:
                 points = get_body_points_for_video_frame(frame, landmarker, timestamp_ms)
-
                 # Detect raw view first, then lock the video to one stable view.
                 # This fixes side-view videos being calculated/drawn as front view
                 # because of occasional frame-level misclassification.
                 detected_view, view_ratio = detect_view(points) if points is not None else ("unknown", 0.0)
                 stable_view = view_tracker.update(detected_view)
-
                 if stable_view == "front":
-                    left_result = check_front_view(points, "left")
-                    right_result = check_front_view(points, "right")
-                    results = [left_result, right_result]
-
+                    eff_width = None
+                    low_conf = True
+                    left_shoulder = points.get("left_shoulder") if points else None
+                    right_shoulder = points.get("right_shoulder") if points else None
+                    if left_shoulder is not None and right_shoulder is not None:
+                        raw_width = abs(left_shoulder[0] - right_shoulder[0])
+                        front_stabilizer.update_shoulder_width(raw_width)
+                        eff_width = front_stabilizer.effective_width(raw_width, width)
+                        low_conf = front_stabilizer.is_width_low_confidence(raw_width, width)
+                    left_result = check_front_view(
+                        points, "left", shoulder_width_override=eff_width,
+                        low_confidence=low_conf, flare_stabilizer=front_stabilizer,
+                    )
+                    right_result = check_front_view(
+                        points, "right", shoulder_width_override=eff_width,
+                        low_confidence=low_conf, flare_stabilizer=front_stabilizer,
+                    )
+                    results = apply_front_symmetry([left_result, right_result])
                 elif stable_view == "side":
                     left_result = check_side_view(points, "left")
                     right_result = check_side_view(points, "right")
@@ -1541,20 +1887,15 @@ def main():
                         [left_result, right_result],
                         primary_side,
                     )
-
                 else:
                     view = "unknown"
                     results = []
-
                 view = stable_view
-                counter.update(view, results)
-
+                counter.update(view, results, timestamp_ms=timestamp_ms)
                 last_points = points
                 last_view = view
                 last_results = results
-
             annotated = frame.copy()
-
             if last_points is not None:
                 draw_video_feedback(
                     annotated,
@@ -1574,9 +1915,7 @@ def main():
                     "Stand properly in front or side view and start from arms down.",
                 )
                 draw_video_rep_panel(annotated, counter)
-
             writer.write(annotated)
-
             frame_index += 1
             if frame_index % 100 == 0:
                 print(f"Processed {frame_index}/{total_frames if total_frames > 0 else '?'} frames")
