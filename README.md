@@ -7,6 +7,7 @@ The project is organized into three primary components:
 1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
 2. **`exercise_scripts/weight_loss/`**: Computer vision engines for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
 3. **`exercise_scripts/muscle_building/`**: Computer vision engines for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
+4. **`exercise_scripts/full_body/`**: Computer vision engines for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, and phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks).
 ---
 ## (2) Project Architecture
 
@@ -23,10 +24,14 @@ d:/TRU Motion Project/
 │   │   └── pose_landmarker_full.task  # Pre-trained MediaPipe Pose Landmarker model
 │   ├── images/                        # Input/output images organized by category
 │   │   ├── muscle_building/           # Muscle building test & processed images
+│   │   ├── push_ups/                  # Push-ups test & processed images
 │   │   └── weight_loss/               # Weight loss test & processed images
 │   ├── videos/                        # Input/output videos organized by category
 │   │   ├── muscle_building/
+│   │   ├── push_ups/
 │   │   └── weight_loss/
+│   ├── full_body/                     # Full-body exercise scripts
+│   │   └── push_ups.py                # Side-view push-up form tracker & rep counter
 │   ├── muscle_building/               # Muscle-building exercise scripts
 │   │   ├── __init__.py
 │   │   └── bicep_curl.py              # Bicep curl form checker (side & front view)
@@ -102,6 +107,19 @@ d:/TRU Motion Project/
 - **Heuristic Calibration**: Employs a depth-aware variable threshold (`heel_drop_threshold_for_knee`) to prevent ankle dorsiflexion from being incorrectly flagged as a heel lift.
 - **`WebcamStream`**: Implements a threaded reader to run camera frame grabs asynchronously, eliminating OpenCV processing lag.
 - **`SquatTracker`**: Coordinates state transitions (standing vs. squatting), evaluates rep quality metrics, and counts valid repetitions.
+
+#### exercise_scripts/full_body/push_ups.py
+- **Visible-Side Selection (`select_side`, `side_quality_score`)**: Automatically detects and locks onto the visible side (left or right) using visibility and arm/body length metrics. Requires sustained other-side scores before switching to prevent noisy side-flipping.
+- **Elbow-Angle Repetition Counting**: Implements a state-machine that tracks reps using elbow flexion/extension landmarks (upper arm extension `ELBOW_ARM_THRESHOLD = 158`, bent bottom `ELBOW_DOWN_THRESHOLD = 125`, and return to `ELBOW_RETURN_THRESHOLD = 155`).
+- **Hip Sagging and Piking Detection (`classify_hip_position`)**: Uses vertical/horizontal body-line offsets and angle calculations (`HIP_ANGLE_MIN = 155`, `HIP_ANGLE_MAX = 180`) to identify hip deviations and flags piking or sagging posture.
+- **Phase-Based Hand-Placement Validation**:
+  - **Top Check (`classify_top_hand_position`)**: Evaluates wrist position relative to the shoulder normalized by torso length (tolerates moderate shifts, flags `Hands Too Forward` or `Hands Too Backward`).
+  - **Bottom Check (`classify_moving_hand_position`)**: Measures forearm tilt (ratio of horizontal elbow-wrist offset to forearm length) at the bottom of the rep, flagging errors if it exceeds `FOREARM_HORIZONTAL_RATIO_MAX = 0.48`.
+- **Form Error Persistence**:
+  - Uses separate queues/buffers (`top_hand_measure_buffer`, `bottom_hand_measure_buffer`) for top and bottom checks to isolate their metrics. Clears buffers when transitioning check phases.
+  - Requires consecutive invalid frames (`INVALID_FORM_MIN_FRAMES = 5` and `HAND_INVALID_MIN_FRAMES = 5`) to confirm errors and flags the repetition as bad.
+  - Caches up to `PRE_ARM_HISTORY_FRAMES = 8` of pre-arm history to capture form errors that occur before a rep is formally armed.
+- **Video & Webcam Modes**: Supports video path resolution (with auto-resolution inside `test_videos/`) or a webcam index, writing fully annotated outputs to `exercise_scripts/videos/push_ups/processed_videos/`.
 
 ---
 
@@ -203,6 +221,27 @@ Launch the squat tracker engine for weight-loss exercise analysis:
 python exercise_scripts/weight_loss/squat_analyzer.py
 ```
 
+### 6. Run Push-Up Analyzer
+
+Launch the push-up tracker engine for full-body exercise analysis (run from the project root):
+
+```bash
+python exercise_scripts/full_body/push_ups.py [source]
+```
+
+| Argument | Description | Required |
+|---|---|---|
+| `[source]` | Path to input video file or webcam index (default: `0` for default webcam). Bare filenames are auto-resolved from `test_videos/`. | ❌ Optional |
+
+**Examples:**
+```bash
+# Run on default webcam
+python exercise_scripts/full_body/push_ups.py
+
+# Run on a specific video (auto-resolved from test_videos/)
+python exercise_scripts/full_body/push_ups.py Video1.mp4
+```
+
 ---
 
 ## (6) Implementation Status
@@ -240,6 +279,9 @@ The progress and current status of system features are summarized below:
 - [x] **Video UI Overlays**: `draw_video_rep_panel` shows valid/bad reps, state, error streak (ms), and error ratio for live debugging. `draw_awareness_message` renders contextual guidance when the user is not yet in counting state.
 - [ ] **Bodyweight Squat Heel-Lift Refinements**: Further improvements necessary for the heel-lift detection algorithm to enhance accuracy at varying depths. *(Pending)*
 - [ ] **Bicep Curl Webcam / Live Mode**: Live webcam stream support for the bicep curl analyzer. *(Pending)*
+- [x] **Push-Up Form Analyzer**: Side-view push-up repetition counter tracking elbow extension/flexion, hip sagging/piking, and visible-side locking.
+- [x] **Push-Up Hand Placement Validation**: Phase-based checks for top wrist placement and bottom forearm tilt, with error thresholding.
+- [x] **Push-Up Error Persistence & Buffering**: Isolating top/bottom checkers in separate buffers, resetting on phase changes, and requiring consecutive frames to flag errors.
 
 ---
 
@@ -258,8 +300,10 @@ Developers must strictly adhere to the following rules during modification and e
 7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`muscle_building/` or `weight_loss/`). Do not place analyzer scripts in the project root.
 8. **View Detection Consistency**: In the bicep curl analyzer, always use `detect_view` to classify the camera angle before running form checks. Never hard-code a single view — side and front validations use different metrics and must not be mixed.
 9. **Stable View Locking in Video Mode**: When processing video files, always pass the raw `detect_view` output through `StableViewTracker` before dispatching to `check_front_view` / `check_side_view`. Never use the raw per-frame view directly — single misclassified frames will corrupt both drawing and rep-counting.
-10. **Video Output Directory**: Processed videos must be saved to `MUSCLE_BUILDING_PROCESSED_VIDEOS` (`exercise_scripts/videos/muscle_building/processed_videos/`). Do not save video output into the images folder (`MUSCLE_BUILDING_PROCESSED_IMAGES`).
+10. **Video Output Directory**: Processed videos must be saved to the designated processed directory (e.g., `MUSCLE_BUILDING_PROCESSED_VIDEOS` or `PUSH_UPS_PROCESSED_VIDEOS`). Do not save video outputs to image directories.
 11. **Front-View Flare Measurement**: Always pass `FrontFormStabilizer` into `check_front_view` during video processing. Do not use the raw per-frame shoulder width or raw flare ratio directly for thresholding — they are too noisy on partial rotations and distance changes. Raw values are available in the result dict as `raw_shoulder_width` and `raw_flare_ratio` for debugging only.
 12. **Low-Confidence Frame Handling**: Never escalate a low-confidence frame (small shoulder width or landmark visibility < 0.65) to `LEVEL_ERROR` in the front-view flare check. Pass `low_confidence=True` to `classify_flare_level` so those frames are capped at `LEVEL_WARNING`.
 13. **Rep Validity Must Be Time-Based**: In `CurlRepCounter`, rep quality is decided by elapsed milliseconds, not frame counts. Always pass `timestamp_ms` to `counter.update()`. Do not count consecutive error frames — that logic is FPS-dependent and was removed.
 14. **Side-View Arm Locking**: In video mode, always route side-view results through `StableSideArmTracker.update(points)` and `filter_results_by_primary_side()`. Do not select the primary arm based on elbow error level — that creates a feedback loop where bad form causes the wrong arm to be analyzed.
+15. **Push-Up Hand Error Persistence**: In the push-up analyzer, hand errors require consecutive invalid frames (`HAND_INVALID_MIN_FRAMES = 5`) within the same check phase before being flagged as bad. Reset buffers and consecutive frame counts when transitions between check phases ("TOP", "BOTTOM", "NONE") occur.
+16. **Push-Up Phase Isolation**: Maintain separate measurement smoothing buffers for top hand checking and bottom forearm checking in the push-up analyzer. Do not mix top and bottom checks in a single buffer as they use different geometries.
