@@ -1,8 +1,5 @@
 """
-push_up_counter_with_hand_placement.py
---------------------------------------
 Side-view push-up counter using MediaPipe PoseLandmarker.
-
 Preserved functionality:
 - Automatic visible-side selection
 - Elbow-angle repetition counting
@@ -11,7 +8,6 @@ Preserved functionality:
 - Invalid-form persistence
 - First-repetition invalid evidence preservation
 - Video/webcam input and processed-video output
-
 Added hand-placement functionality:
 - At the top: checks wrist position relative to the shoulder
 - Near the bottom: checks forearm tilt
@@ -22,38 +18,34 @@ Added hand-placement functionality:
 - Only two hand-error messages are used:
     1. Hands Too Forward
     2. Hands Too Backward
+Added elbow-flare validation:
+- Runs only near the bottom position (70°-100° elbow angle)
+- Combines a 2D upper-arm/torso angle with normalized elbow depth
+- Uses independent smoothing and persistence
+- Does not change existing rep, hip, hand, or side-selection logic
 """
-
 import argparse
 import math
 import os
 import time
 from collections import deque
-
 import cv2
 import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
-
-
 # ── Path configuration ────────────────────────────────────────────────────────
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SCRIPTS_ROOT = os.path.dirname(_THIS_DIR)
-
 MODELS_DIR = os.path.join(_SCRIPTS_ROOT, "models")
 MODEL_FILE = os.path.join(MODELS_DIR, "pose_landmarker_full.task")
-
 PUSH_UPS_IMAGES_DIR = os.path.join(_SCRIPTS_ROOT, "images", "push_ups")
 PUSH_UPS_TEST_IMAGES = os.path.join(PUSH_UPS_IMAGES_DIR, "test_images")
 PUSH_UPS_PROCESSED_IMAGES = os.path.join(PUSH_UPS_IMAGES_DIR, "processed_images")
-
 PUSH_UPS_VIDEOS_DIR = os.path.join(_SCRIPTS_ROOT, "videos", "push_ups")
 PUSH_UPS_TEST_VIDEOS = os.path.join(PUSH_UPS_VIDEOS_DIR, "test_videos")
 PUSH_UPS_PROCESSED_VIDEOS = os.path.join(
     PUSH_UPS_VIDEOS_DIR, "processed_videos"
 )
-
-
 def ensure_directories():
     for directory in [
         MODELS_DIR,
@@ -63,11 +55,7 @@ def ensure_directories():
         PUSH_UPS_PROCESSED_VIDEOS,
     ]:
         os.makedirs(directory, exist_ok=True)
-
-
 ensure_directories()
-
-
 # ── Landmarks and thresholds ─────────────────────────────────────────────────
 LEFT_SIDE = {
     "name": "LEFT",
@@ -78,7 +66,6 @@ LEFT_SIDE = {
     "knee": 25,
     "ankle": 27,
 }
-
 RIGHT_SIDE = {
     "name": "RIGHT",
     "shoulder": 12,
@@ -88,52 +75,47 @@ RIGHT_SIDE = {
     "knee": 26,
     "ankle": 28,
 }
-
 SMOOTHING_WINDOW = 3
-
 # Rep phase thresholds
 ELBOW_ARM_THRESHOLD = 158
 ELBOW_DOWN_THRESHOLD = 125
 ELBOW_RETURN_THRESHOLD = 155
-
 # Body-line validation
 HIP_ANGLE_MIN = 155
 HIP_ANGLE_MAX = 180
 HIP_INVALID_THRESHOLD = 0.060
-
 # Invalid form persistence
 INVALID_FORM_MIN_FRAMES = 5
-
 # Preserve invalid evidence before the repetition becomes armed.
 PRE_ARM_HISTORY_FRAMES = 8
-
 # Hand-placement persistence.
 # A hand error must remain for this many frames before invalidating the rep.
 HAND_INVALID_MIN_FRAMES = 5
-
 # Top-position wrist-to-shoulder thresholds, normalized by torso length.
 # Small forward/backward differences are accepted.
 # A slightly negative wrist offset is normal in this camera angle, so the
 # backward limit is intentionally less strict to avoid false invalid reps.
 TOP_HAND_FORWARD_MAX = 0.40
 TOP_HAND_BACKWARD_MAX = -0.30
-
 # Moving/bottom forearm tilt threshold.
 # The value is horizontal elbow-wrist displacement divided by forearm length.
 # 0.48 is approximately 29 degrees from vertical, so moderate natural tilt is accepted.
 FOREARM_HORIZONTAL_RATIO_MAX = 0.48
-
 # Hand placement at the top is checked only while the arm is nearly extended.
 TOP_HAND_CHECK_MIN_ANGLE = 155
-
 # Forearm placement is checked only near the bottom of the repetition.
 MOVING_HAND_CHECK_MAX_ANGLE = 130
-
+# Elbow-flare validation. This is evaluated only at the bottom so it does not
+# interfere with normal arm movement during the top, descent, or ascent.
+FLARE_BOTTOM_ELBOW_MIN = 70
+FLARE_BOTTOM_ELBOW_MAX = 100
+ELBOW_FLARE_2D_MIN = 25.0
+ELBOW_FLARE_DEPTH_MIN = 0.12
+ELBOW_FLARE_MIN_FRAMES = 5
+FLARE_SMOOTHING_WINDOW = 3
 VISIBILITY_THRESHOLD = 0.50
 SIDE_SWITCH_MARGIN = 0.10
 SIDE_LOCK_MIN_SCORE = 2.60
-
-
 # ── Pose detector ─────────────────────────────────────────────────────────────
 class PoseDetector:
     def __init__(
@@ -145,12 +127,10 @@ class PoseDetector:
         self.lm_list = []
         self._last_timestamp_ms = 0
         self.selected_side = None
-
         if not os.path.exists(MODEL_FILE):
             raise FileNotFoundError(
                 f"Pose model file not found: {MODEL_FILE}"
             )
-
         base_options = python.BaseOptions(model_asset_path=MODEL_FILE)
         options = vision.PoseLandmarkerOptions(
             base_options=base_options,
@@ -171,21 +151,17 @@ class PoseDetector:
             image_format=mp.ImageFormat.SRGB,
             data=image_rgb,
         )
-
         timestamp_ms = int(time.time() * 1000)
         if timestamp_ms <= self._last_timestamp_ms:
             timestamp_ms = self._last_timestamp_ms + 1
         self._last_timestamp_ms = timestamp_ms
-
         self.results = self.pose.detect_for_video(
             mp_image,
             timestamp_ms,
         )
-
         if self.results and self.results.pose_landmarks:
             landmarks = self.results.pose_landmarks[0]
             self.selected_side = self.select_side(landmarks)
-
             if draw and self.selected_side is not None:
                 self.draw_selected_side(
                     image,
@@ -194,7 +170,6 @@ class PoseDetector:
                 )
         else:
             self.selected_side = None
-
         return image
 
     def find_position(self, image):
@@ -202,13 +177,11 @@ class PoseDetector:
 
         if self.results and self.results.pose_landmarks:
             height, width = image.shape[:2]
-
             for landmark_id, landmark in enumerate(
                 self.results.pose_landmarks[0]
             ):
                 cx = int(landmark.x * width)
                 cy = int(landmark.y * height)
-
                 self.lm_list.append(
                     [
                         landmark_id,
@@ -217,7 +190,6 @@ class PoseDetector:
                         landmark.visibility,
                     ]
                 )
-
         return self.lm_list
 
     def find_angle(self, image, p1, p2, p3, draw=True):
@@ -229,13 +201,10 @@ class PoseDetector:
             math.atan2(y3 - y2, x3 - x2)
             - math.atan2(y1 - y2, x1 - x2)
         )
-
         if angle < 0:
             angle += 360
-
         if angle > 180:
             angle = 360 - angle
-
         if draw:
             cv2.line(
                 image,
@@ -270,7 +239,6 @@ class PoseDetector:
                 (0, 0, 255),
                 2,
             )
-
         return angle
 
     def find_hip_deviation(
@@ -291,10 +259,8 @@ class PoseDetector:
         body_length_squared = (
             body_x * body_x + body_y * body_y
         )
-
         if body_length_squared < 1e-6:
             return 0.0
-
         cross_product = body_x * hip_y - body_y * hip_x
         return cross_product / body_length_squared
 
@@ -606,6 +572,95 @@ def classify_moving_hand_position(
     return "Good Form", False, wrist_forward_of_elbow
 
 
+def calculate_angle_from_points(ax, ay, bx, by, cx, cy):
+    """Returns the smaller 2D angle ABC in degrees."""
+    vector_1_x = ax - bx
+    vector_1_y = ay - by
+    vector_2_x = cx - bx
+    vector_2_y = cy - by
+
+    length_1 = math.hypot(vector_1_x, vector_1_y)
+    length_2 = math.hypot(vector_2_x, vector_2_y)
+
+    if length_1 < 1e-6 or length_2 < 1e-6:
+        return 0.0
+
+    cosine_value = (
+        vector_1_x * vector_2_x
+        + vector_1_y * vector_2_y
+    ) / (length_1 * length_2)
+
+    cosine_value = max(-1.0, min(1.0, cosine_value))
+    return math.degrees(math.acos(cosine_value))
+
+
+def get_elbow_flare_metrics(
+    detector,
+    shoulder_id,
+    elbow_id,
+    hip_id,
+):
+    """
+    Returns:
+        flare_2d_angle:
+            The 2D angle between shoulder->elbow and shoulder->hip.
+
+        normalized_depth:
+            The elbow's depth displacement from the shoulder, normalized by
+            shoulder-to-hip torso length.
+
+        landmarks_reliable:
+            True only when shoulder, elbow, and hip have adequate visibility.
+
+    MediaPipe z is an estimated relative depth, so it is used together with
+    the 2D angle rather than as a standalone invalid condition.
+    """
+    if (
+        detector.results is None
+        or not detector.results.pose_landmarks
+    ):
+        return 0.0, 0.0, False
+
+    pose_landmarks = detector.results.pose_landmarks[0]
+
+    shoulder_lm = pose_landmarks[shoulder_id]
+    elbow_lm = pose_landmarks[elbow_id]
+    hip_lm = pose_landmarks[hip_id]
+
+    landmarks_reliable = (
+        shoulder_lm.visibility >= VISIBILITY_THRESHOLD
+        and elbow_lm.visibility >= VISIBILITY_THRESHOLD
+        and hip_lm.visibility >= VISIBILITY_THRESHOLD
+    )
+
+    flare_2d_angle = calculate_angle_from_points(
+        elbow_lm.x,
+        elbow_lm.y,
+        shoulder_lm.x,
+        shoulder_lm.y,
+        hip_lm.x,
+        hip_lm.y,
+    )
+
+    torso_length = math.hypot(
+        hip_lm.x - shoulder_lm.x,
+        hip_lm.y - shoulder_lm.y,
+    )
+
+    if torso_length < 1e-6:
+        return flare_2d_angle, 0.0, False
+
+    normalized_depth = abs(
+        elbow_lm.z - shoulder_lm.z
+    ) / torso_length
+
+    return (
+        flare_2d_angle,
+        normalized_depth,
+        landmarks_reliable,
+    )
+
+
 def draw_message_panel(
     image,
     valid_count,
@@ -620,7 +675,6 @@ def draw_message_panel(
         (30, 30, 30),
         cv2.FILLED,
     )
-
     cv2.putText(
         image,
         f"Valid Reps: {valid_count}",
@@ -768,6 +822,15 @@ def main():
         maxlen=SMOOTHING_WINDOW
     )
 
+    # Dedicated flare buffers keep depth/angle noise isolated from all
+    # existing body and hand validation.
+    flare_angle_buffer = deque(
+        maxlen=FLARE_SMOOTHING_WINDOW
+    )
+    flare_depth_buffer = deque(
+        maxlen=FLARE_SMOOTHING_WINDOW
+    )
+
     # Stores recent complete-form invalid results before rep arming.
     pre_arm_form_history = deque(
         maxlen=PRE_ARM_HISTORY_FRAMES
@@ -783,6 +846,7 @@ def main():
     invalid_form_frames = 0
     hand_forward_frames = 0
     hand_backward_frames = 0
+    elbow_flare_frames = 0
 
     previous_side_name = None
     previous_hand_check_phase = "NONE"
@@ -825,6 +889,8 @@ def main():
                     hip_deviation_buffer.clear()
                     top_hand_measure_buffer.clear()
                     bottom_hand_measure_buffer.clear()
+                    flare_angle_buffer.clear()
+                    flare_depth_buffer.clear()
                     pre_arm_form_history.clear()
 
                     form_armed = False
@@ -834,6 +900,7 @@ def main():
                     invalid_form_frames = 0
                     hand_forward_frames = 0
                     hand_backward_frames = 0
+                    elbow_flare_frames = 0
                     previous_hand_check_phase = "NONE"
 
                 previous_side_name = current_side_name
@@ -1011,9 +1078,64 @@ def main():
                     )
                 )
 
+                # ── Bottom-only elbow-flare validation ───────────────────────
+                flare_check_active = (
+                    FLARE_BOTTOM_ELBOW_MIN
+                    <= elbow_angle
+                    <= FLARE_BOTTOM_ELBOW_MAX
+                )
+
+                if flare_check_active:
+                    (
+                        raw_flare_angle,
+                        raw_flare_depth,
+                        flare_landmarks_reliable,
+                    ) = get_elbow_flare_metrics(
+                        detector,
+                        shoulder,
+                        elbow,
+                        hip,
+                    )
+
+                    if flare_landmarks_reliable:
+                        flare_angle = get_smoothed(
+                            flare_angle_buffer,
+                            raw_flare_angle,
+                        )
+                        flare_depth = get_smoothed(
+                            flare_depth_buffer,
+                            raw_flare_depth,
+                        )
+
+                        current_flare_invalid = (
+                            flare_angle >= ELBOW_FLARE_2D_MIN
+                            and flare_depth >= ELBOW_FLARE_DEPTH_MIN
+                        )
+
+                        if current_flare_invalid:
+                            elbow_flare_frames += 1
+                        else:
+                            elbow_flare_frames = 0
+                    else:
+                        flare_angle = 0.0
+                        flare_depth = 0.0
+                        elbow_flare_frames = 0
+                else:
+                    flare_angle = 0.0
+                    flare_depth = 0.0
+                    elbow_flare_frames = 0
+                    flare_angle_buffer.clear()
+                    flare_depth_buffer.clear()
+
+                sustained_flare_invalid = (
+                    elbow_flare_frames
+                    >= ELBOW_FLARE_MIN_FRAMES
+                )
+
                 current_form_invalid = (
                     body_invalid
                     or sustained_hand_invalid
+                    or sustained_flare_invalid
                 )
                 # Keep the existing body message unless a sustained hand error
                 # exists. Hand messages are limited to the requested two.
@@ -1021,6 +1143,8 @@ def main():
                     status_text = "Hands Too Forward"
                 elif hand_backward_frames >= HAND_INVALID_MIN_FRAMES:
                     status_text = "Hands Too Backward"
+                elif sustained_flare_invalid:
+                    status_text = "Elbows Flaring"
                 else:
                     status_text = body_status
 
@@ -1078,6 +1202,11 @@ def main():
                     if sustained_hand_invalid:
                         rep_broken = True
 
+                    # Flare is independent and only becomes invalid after
+                    # bottom-position persistence has been satisfied.
+                    if sustained_flare_invalid:
+                        rep_broken = True
+
                     # Top to bottom.
                     if (
                         direction == 0
@@ -1104,10 +1233,13 @@ def main():
                         invalid_form_frames = 0
                         hand_forward_frames = 0
                         hand_backward_frames = 0
+                        elbow_flare_frames = 0
 
                         pre_arm_form_history.clear()
                         top_hand_measure_buffer.clear()
                         bottom_hand_measure_buffer.clear()
+                        flare_angle_buffer.clear()
+                        flare_depth_buffer.clear()
                         previous_hand_check_phase = "NONE"
 
                 cv2.putText(
@@ -1123,7 +1255,6 @@ def main():
                     (255, 255, 255),
                     2,
                 )
-
                 cv2.putText(
                     image,
                     (
@@ -1140,11 +1271,25 @@ def main():
                 cv2.putText(
                     image,
                     (
+                        f"Flare angle: {flare_angle:.1f}  "
+                        f"Depth: {flare_depth:.3f}  "
+                        f"Flare frames: {elbow_flare_frames}"
+                    ),
+                    (10, 235),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (255, 255, 255),
+                    2,
+                )
+
+                cv2.putText(
+                    image,
+                    (
                         f"Armed: {form_armed}  "
                         f"Broken: {rep_broken}  "
                         f"Bad frames: {invalid_form_frames}"
                     ),
-                    (10, 235),
+                    (10, 265),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.55,
                     (255, 255, 255),

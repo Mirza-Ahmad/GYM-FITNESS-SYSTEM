@@ -7,7 +7,7 @@ The project is organized into three primary components:
 1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
 2. **`exercise_scripts/weight_loss/`**: Computer vision engines for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
 3. **`exercise_scripts/muscle_building/`**: Computer vision engines for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
-4. **`exercise_scripts/full_body/`**: Computer vision engines for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, and phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks).
+4. **`exercise_scripts/full_body/`**: Computer vision engines for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks), and bottom-position elbow-flare validation.
 ---
 ## (2) Project Architecture
 
@@ -115,6 +115,7 @@ d:/TRU Motion Project/
 - **Phase-Based Hand-Placement Validation**:
   - **Top Check (`classify_top_hand_position`)**: Evaluates wrist position relative to the shoulder normalized by torso length (tolerates moderate shifts, flags `Hands Too Forward` or `Hands Too Backward`).
   - **Bottom Check (`classify_moving_hand_position`)**: Measures forearm tilt (ratio of horizontal elbow-wrist offset to forearm length) at the bottom of the rep, flagging errors if it exceeds `FOREARM_HORIZONTAL_RATIO_MAX = 0.48`.
+- **Elbow Flare Validation (`get_elbow_flare_metrics`)**: Combines a 2D upper-arm/torso angle (`ELBOW_FLARE_2D_MIN = 25.0`) with normalized elbow depth (`ELBOW_FLARE_DEPTH_MIN = 0.12`) evaluated only near the bottom position (`70°–100°` elbow angle). Smooths readings using independent buffers and flags persistent errors sustained for `ELBOW_FLARE_MIN_FRAMES = 5` as `"Elbows Flaring"`.
 - **Form Error Persistence**:
   - Uses separate queues/buffers (`top_hand_measure_buffer`, `bottom_hand_measure_buffer`) for top and bottom checks to isolate their metrics. Clears buffers when transitioning check phases.
   - Requires consecutive invalid frames (`INVALID_FORM_MIN_FRAMES = 5` and `HAND_INVALID_MIN_FRAMES = 5`) to confirm errors and flags the repetition as bad.
@@ -282,6 +283,7 @@ The progress and current status of system features are summarized below:
 - [x] **Push-Up Form Analyzer**: Side-view push-up repetition counter tracking elbow extension/flexion, hip sagging/piking, and visible-side locking.
 - [x] **Push-Up Hand Placement Validation**: Phase-based checks for top wrist placement and bottom forearm tilt, with error thresholding.
 - [x] **Push-Up Error Persistence & Buffering**: Isolating top/bottom checkers in separate buffers, resetting on phase changes, and requiring consecutive frames to flag errors.
+- [x] **Push-Up Elbow-Flare Validation**: Bottom-only elbow flare check combining 2D angle and depth heuristics with independent persistence filtering.
 
 ---
 
@@ -307,3 +309,4 @@ Developers must strictly adhere to the following rules during modification and e
 14. **Side-View Arm Locking**: In video mode, always route side-view results through `StableSideArmTracker.update(points)` and `filter_results_by_primary_side()`. Do not select the primary arm based on elbow error level — that creates a feedback loop where bad form causes the wrong arm to be analyzed.
 15. **Push-Up Hand Error Persistence**: In the push-up analyzer, hand errors require consecutive invalid frames (`HAND_INVALID_MIN_FRAMES = 5`) within the same check phase before being flagged as bad. Reset buffers and consecutive frame counts when transitions between check phases ("TOP", "BOTTOM", "NONE") occur.
 16. **Push-Up Phase Isolation**: Maintain separate measurement smoothing buffers for top hand checking and bottom forearm checking in the push-up analyzer. Do not mix top and bottom checks in a single buffer as they use different geometries.
+17. **Push-Up Elbow Flare Evaluation**: In the push-up analyzer, evaluate elbow flare (`get_elbow_flare_metrics`) only when the elbow angle is within the bottom range (`70°–100°`). Use independent smoothing and persistence (`ELBOW_FLARE_MIN_FRAMES = 5`) to prevent false invalidations from transition movement.
