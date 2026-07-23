@@ -5,14 +5,12 @@ Welcome to the **TRU Motion Project** documentation. This document provides an o
 The **TRU Motion Project** is a fitness tracking and posture analysis ecosystem designed to help users log their health metrics and receive real-time, high-precision form feedback on physical exercises.
 The project is organized into three primary components:
 1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
-2. **`exercise_scripts/weight_loss/`**: Computer vision engines for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
-3. **`exercise_scripts/muscle_building/`**: Computer vision engines for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
-4. **`exercise_scripts/full_body/`**: Computer vision engines for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks), and bottom-position elbow-flare validation.
+2. **`exercise_scripts/weight_loss/`**: Computer vision engineers for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
+3. **`exercise_scripts/muscle_building/`**: Computer vision engineers for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
+4. **`exercise_scripts/full_body/`**: Computer vision engineers for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks), and bottom-position elbow-flare validation.
 ---
 ## (2) Project Architecture
-
 The directory structure and core modules are organized as follows:
-
 ```text
 d:/TRU Motion Project/
 ├── README.md                          # Project documentation (this file)
@@ -69,9 +67,7 @@ d:/TRU Motion Project/
     │   └── handler.py                 # Formats validation, database, and generic HTTP exceptions
     └── uploads/                       # Uploaded user profile images (auto-created)
 ```
-
 ---
-
 ### Module Breakdown
 
 #### FitnessApp
@@ -110,24 +106,19 @@ d:/TRU Motion Project/
 
 #### exercise_scripts/full_body/push_ups.py
 - **Visible-Side Selection (`select_side`, `side_quality_score`)**: Automatically detects and locks onto the visible side (left or right) using visibility and arm/body length metrics. Requires sustained other-side scores before switching to prevent noisy side-flipping.
+- **Position Gate Overlay (`check_pushup_position_gate`, `draw_position_gate_overlay`)**: Gates skeleton drawing and form analysis until key landmarks (shoulder, elbow, wrist, hip, knee, ankle) of the selected side are all visible (`VISIBILITY_THRESHOLD = 0.50`). Displays a darkened overlay specifying missing joints when positioning is incomplete.
 - **Elbow-Angle Repetition Counting**: Implements a state-machine that tracks reps using elbow flexion/extension landmarks (upper arm extension `ELBOW_ARM_THRESHOLD = 158`, bent bottom `ELBOW_DOWN_THRESHOLD = 125`, and return to `ELBOW_RETURN_THRESHOLD = 155`).
-- **Hip Sagging and Piking Detection (`classify_hip_position`)**: Uses vertical/horizontal body-line offsets and angle calculations (`HIP_ANGLE_MIN = 155`, `HIP_ANGLE_MAX = 180`) to identify hip deviations and flags piking or sagging posture.
+- **Hip Sagging and Piking Detection (`classify_hip_position`)**: Uses vertical/horizontal body-line offsets and angle calculations (`HIP_ANGLE_MIN = 160`, `HIP_ANGLE_MAX = 180`) to identify hip deviations with hysteresis (`HIP_INVALID_ENTER_THRESHOLD = 0.060`, `HIP_INVALID_EXIT_THRESHOLD = 0.045`) to prevent flicker.
 - **Phase-Based Hand-Placement Validation**:
-  - **Top Check (`classify_top_hand_position`)**: Evaluates wrist position relative to the shoulder normalized by torso length (tolerates moderate shifts, flags `Hands Too Forward` or `Hands Too Backward`).
-  - **Bottom Check (`classify_moving_hand_position`)**: Measures forearm tilt (ratio of horizontal elbow-wrist offset to forearm length) at the bottom of the rep, flagging errors if it exceeds `FOREARM_HORIZONTAL_RATIO_MAX = 0.48`.
-- **Elbow Flare Validation (`get_elbow_flare_metrics`)**: Combines a 2D upper-arm/torso angle (`ELBOW_FLARE_2D_MIN = 25.0`) with normalized elbow depth (`ELBOW_FLARE_DEPTH_MIN = 0.12`) evaluated only near the bottom position (`70°–100°` elbow angle). Smooths readings using independent buffers and flags persistent errors sustained for `ELBOW_FLARE_MIN_FRAMES = 5` as `"Elbows Flaring"`.
-- **Form Error Persistence**:
-  - Uses separate queues/buffers (`top_hand_measure_buffer`, `bottom_hand_measure_buffer`) for top and bottom checks to isolate their metrics. Clears buffers when transitioning check phases.
-  - Requires consecutive invalid frames (`INVALID_FORM_MIN_FRAMES = 5` and `HAND_INVALID_MIN_FRAMES = 5`) to confirm errors and flags the repetition as bad.
-  - Caches up to `PRE_ARM_HISTORY_FRAMES = 8` of pre-arm history to capture form errors that occur before a rep is formally armed.
-- **Video & Webcam Modes**: Supports video path resolution (with auto-resolution inside `test_videos/`) or a webcam index, writing fully annotated outputs to `exercise_scripts/videos/push_ups/processed_videos/`.
+  - **Top Check (`classify_top_hand_position`)**: Evaluates wrist position relative to shoulder normalized by torso length (flags `Hands Too Forward` or `Hands Too Backward`).
+  - **Planted Wrist Movement Check (`classify_planted_hand_movement`)**: Tracks planted wrist displacement relative to its stable top-position baseline to avoid treating elbow movement or hip piking as hand travel.
+- **Dynamic Skeleton Color System (`get_pushup_skeleton_color`)**: Colors the skeleton in real-time based on form state: **Blue** (ready/start position), **Green** (good form in-motion), **Yellow** (cosmetic warning band near threshold), and **Red** (sustained invalid form). Full-body skeleton includes shoulder-elbow-wrist and shoulder-hip-knee-ankle lines.
+- **Modernized Overlay UI (`draw_title_pill`, `draw_bottom_status_bar`)**: Clean top-left title pill showing exercise and active side, along with a 3-row bottom status bar rendering live state, valid/invalid counts, last rep quality/details, and dynamic contextual form tips.
+- **Video & Live Webcam Modes**: Full support for both video files (original orientation) and live webcam input (mirrored selfie-view), writing fully annotated outputs to `exercise_scripts/videos/push_ups/processed_videos/`.
 
 ---
-
 ## (3) Code Style
-
 To keep the codebase maintainable and uniform, follow these styling patterns:
-
 - **Modular Architecture**: Route configurations are decoupled from controller/handler functions (`handlers/`) and business-logic operations (`services/`). Exercise scripts are separated by goal category (`muscle_building/`, `weight_loss/`).
 - **Data Validation & Typing**:
   - Leverage Pydantic models for incoming request bodies and query parameters.
@@ -135,13 +126,9 @@ To keep the codebase maintainable and uniform, follow these styling patterns:
 - **Exception Handlers**: Never return raw Python tracebacks. Standardize user-facing API responses with clean JSON structures on exceptions (e.g., status, code, custom messages, list of errors).
 - **Config Isolation**: Manage credentials and server ports exclusively through Pydantic settings. Avoid hardcoding database URLs or secret keys.
 - **Feedback Levels**: Exercise analyzers use a consistent four-level feedback system: `GOOD`, `INFO`, `WARNING`, `ERROR` — mapped to distinct overlay colors.
-
 ---
-
 ## (4) Preferred Libraries
-
 The workspace utilizes the following key libraries:
-
 - **FastAPI**: Core framework for building APIs with speed and standard-compliant OpenAPI documentation.
 - **SQLAlchemy**: Object-Relational Mapping (ORM) library for schema design and query abstraction.
 - **Pydantic / Pydantic Settings**: Data parsing, structural validation, and system environment variables binding.
@@ -152,28 +139,19 @@ The workspace utilizes the following key libraries:
 - **FastAPI-Mail**: Asynchronous email delivery integration.
 
 ---
-
 ## (5) Commands
-
 ### 1. Installation
-
 Install project dependencies from the `requirements.txt` file inside the `FitnessApp` directory:
-
 ```bash
 pip install -r FitnessApp/requirements.txt
 ```
-
 ### 2. Run Backend Application
-
 Navigate to the `FitnessApp` directory and launch the development server using Uvicorn:
-
 ```bash
 cd FitnessApp
 uvicorn main:app --reload
 ```
-
 ### 3. Run Bicep Curl Analyzer — Image Mode
-
 Analyze a single image for bicep curl form (run from the project root):
 
 ```bash
@@ -184,18 +162,13 @@ python exercise_scripts/muscle_building/bicep_curl.py <image_path> [output_path]
 ```bash
 python exercise_scripts/muscle_building/bicep_curl.py curl_photo.jpg
 ```
-
 The annotated result image is saved automatically to:
 `exercise_scripts/images/muscle_building/processed_images/`
-
 ### 4. Run Bicep Curl Analyzer — Video Mode
-
 Analyze a video file for bicep curl form with rep counting (run from `exercise_scripts/muscle_building/` or the project root):
-
 ```bash
 python exercise_scripts/muscle_building/bicep_curl.py <video_path> [output_path] [process_fps]
 ```
-
 | Argument | Description | Required |
 |---|---|---|
 | `<video_path>` | Path to input video file (e.g. `Video1.mp4`). Bare filenames are auto-resolved from `test_videos/`. | ✅ Yes |
@@ -281,9 +254,11 @@ The progress and current status of system features are summarized below:
 - [ ] **Bodyweight Squat Heel-Lift Refinements**: Further improvements necessary for the heel-lift detection algorithm to enhance accuracy at varying depths. *(Pending)*
 - [ ] **Bicep Curl Webcam / Live Mode**: Live webcam stream support for the bicep curl analyzer. *(Pending)*
 - [x] **Push-Up Form Analyzer**: Side-view push-up repetition counter tracking elbow extension/flexion, hip sagging/piking, and visible-side locking.
-- [x] **Push-Up Hand Placement Validation**: Phase-based checks for top wrist placement and bottom forearm tilt, with error thresholding.
-- [x] **Push-Up Error Persistence & Buffering**: Isolating top/bottom checkers in separate buffers, resetting on phase changes, and requiring consecutive frames to flag errors.
-- [x] **Push-Up Elbow-Flare Validation**: Bottom-only elbow flare check combining 2D angle and depth heuristics with independent persistence filtering.
+- [x] **Push-Up Hand Placement Validation**: Phase-based checks for top wrist placement and planted wrist movement, with error thresholding.
+- [x] **Push-Up Error Persistence & Buffering**: Isolating checkers in separate buffers, resetting on phase changes, and requiring consecutive frames to flag errors.
+- [x] **Push-Up Position Gate & Overlay**: Multi-joint visibility check preventing skeleton rendering until all required side landmarks are in frame, displaying missing landmark feedback.
+- [x] **Push-Up Modern UI & Dynamic Skeleton**: Styled title pill, 3-row status bar with real-time tips, full skeleton rendering with knee joint, and blue/green/yellow/red skeleton states.
+- [x] **Push-Up Webcam & Video Support**: Supports live camera selfie-view stream (with frame mirroring) and offline video file analysis with processed video output generation.
 
 ---
 
@@ -310,3 +285,6 @@ Developers must strictly adhere to the following rules during modification and e
 15. **Push-Up Hand Error Persistence**: In the push-up analyzer, hand errors require consecutive invalid frames (`HAND_INVALID_MIN_FRAMES = 5`) within the same check phase before being flagged as bad. Reset buffers and consecutive frame counts when transitions between check phases ("TOP", "BOTTOM", "NONE") occur.
 16. **Push-Up Phase Isolation**: Maintain separate measurement smoothing buffers for top hand checking and bottom forearm checking in the push-up analyzer. Do not mix top and bottom checks in a single buffer as they use different geometries.
 17. **Push-Up Elbow Flare Evaluation**: In the push-up analyzer, evaluate elbow flare (`get_elbow_flare_metrics`) only when the elbow angle is within the bottom range (`70°–100°`). Use independent smoothing and persistence (`ELBOW_FLARE_MIN_FRAMES = 5`) to prevent false invalidations from transition movement.
+18. **Push-Up Position Gate**: Do not draw skeleton lines or perform rep counting until all required landmarks (shoulder, elbow, wrist, hip, knee, ankle) for the selected side are visible above `VISIBILITY_THRESHOLD = 0.50`. Display `draw_position_gate_overlay` with missing joint labels when gate criteria are not met.
+19. **Push-Up Skeleton Dynamic Colors**: Use `get_pushup_skeleton_color` to render the skeleton in Blue (ready/start position), Green (good form in-motion), Yellow (cosmetic warning band), or Red (sustained invalid form).
+20. **Push-Up Webcam Mirroring**: Always mirror frames for live webcam input (`cv2.flip(frame, 1)`) for natural selfie view while keeping original frame orientation for video files.
