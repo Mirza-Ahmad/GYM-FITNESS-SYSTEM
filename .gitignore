@@ -15,6 +15,8 @@ venv/
 .env
 # Ignore all video files
 *.mp4
+# Ignore all text files
+*.txt
 # Ignore ALL test images except one sample per folder
 exercise_scripts/images/weight_loss/test_images/*
 !exercise_scripts/images/weight_loss/test_images/test_squat_heels_raised.png
@@ -24,3 +26,16 @@ exercise_scripts/images/muscle_building/test_images/*
 !exercise_scripts/images/muscle_building/test_images/myimg.jpg
 exercise_scripts/images/muscle_building/processed_images/*
 !exercise_scripts/images/muscle_building/processed_images/myimg_result.jpg
+
+exercise_scripts/images/abs/test_images/*
+!exercise_scripts/images/abs/test_images/abs6.png
+!exercise_scripts/images/abs/test_images/abs3.png
+exercise_scripts/images/abs/processed_images/*
+!exercise_scripts/images/abs/processed_images/abs6_hip_knee_angles.png
+!exercise_scripts/images/abs/processed_images/abs3_hip_knee_angles.png
+
+# Keep abs video folders; ignore all contents (videos also covered by *.mp4)
+exercise_scripts/videos/abs/test_videos/*
+!exercise_scripts/videos/abs/test_videos/.gitkeep
+exercise_scripts/videos/abs/processed_videos/*
+!exercise_scripts/videos/abs/processed_videos/.gitkeep

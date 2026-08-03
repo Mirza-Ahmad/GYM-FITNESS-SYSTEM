@@ -968,7 +968,6 @@ def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width
     """
     img_h, img_w = image.shape[:2]
     S = max(img_h, img_w) / 1100.0
-
     title_scale = max(0.45, 0.62 * S)
     body_scale = max(0.34, 0.46 * S)
     small_scale = max(0.30, 0.38 * S)
@@ -977,14 +976,12 @@ def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width
     line_h = max(23, int(30 * S))
     dot_r = max(6, int(8 * S))
     bottom_bar_h = max(70, int(95 * S))
-
     clean_lines = []
     for line in lines:
         if isinstance(line, (list, tuple)):
             clean_lines.append(" ".join(map(str, line)))
         elif line is not None:
             clean_lines.append(str(line))
-
     if width is None:
         max_w = _text_width(title, title_scale, thick)
         max_w = max(max_w, _text_width(level_text(level), title_scale, thick) + dot_r * 3)
@@ -993,12 +990,10 @@ def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width
         w = max_w + pad * 2
     else:
         w = int(width)
-
     # Keep cards wide enough to avoid unnecessary wrapping, but inside the image.
     w = max(w, int(img_w * 0.24))
     w = min(w, img_w - 10)
     max_text_w = max(10, w - pad * 2)
-
     wrapped_lines = []
     for ln in clean_lines:
         # Use smaller scale for technical/debug lines to keep them readable.
@@ -1006,10 +1001,8 @@ def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width
         parts = wrap_text_to_width(ln, max_text_w, scale_for_wrap, thick)
         for part in parts:
             wrapped_lines.append((part, scale_for_wrap))
-
     header_h = line_h * 2
     h = pad * 2 + header_h + line_h * len(wrapped_lines)
-
     if anchor == "top_right":
         x = img_w - w - 18
         y = y_offset
@@ -1025,19 +1018,14 @@ def draw_panel(image, title, level, lines, anchor="top_left", y_offset=80, width
     else:
         x = 18
         y = y_offset
-
     if anchor == "bottom_center":
         y = max(int(img_h * 0.58), y)
-
     x = max(5, min(x, img_w - w - 5))
     y = max(5, min(y, img_h - bottom_bar_h - h - 5))
-
     blend_box(image, x, y, w, h, alpha=0.67)
-
     tx = x + pad
     ty = y + pad + int(18 * S)
     draw_status_header(image, tx, ty, title, level, title_scale, thick, dot_r)
-
     body_y = y + pad + header_h + int(10 * S)
     for i, (ln, sc) in enumerate(wrapped_lines):
         put_text(image, ln, (tx, body_y + i * line_h), sc, COLOR_TEXT, thick)
@@ -1049,29 +1037,23 @@ def draw_status_card(image, title, level, main_text, sub_text=None, anchor="top_
         lines = sub_text if isinstance(sub_text, list) else [sub_text]
     draw_panel(image, title, level, [main_text] + lines, anchor=anchor, y_offset=y_offset)
 
-
 def draw_bottom_legend(image, tip):
     img_h, img_w = image.shape[:2]
     S = max(img_h, img_w) / 1100.0
-
     bar_h = max(70, int(95 * S))
     y = img_h - bar_h
-
     overlay = image.copy()
     cv2.rectangle(overlay, (0, y), (img_w, img_h), (12, 12, 12), -1)
     cv2.addWeighted(overlay, 0.80, image, 0.20, 0, image)
-
     scale = max(0.38, 0.50 * S)
     thick = max(1, int(2 * S))
     legend_y = y + int(bar_h * 0.42)
     tip_y = y + int(bar_h * 0.78)
-
     x = int(70 * S)
     for color, label in [(COLOR_GOOD, "GOOD"), (COLOR_WARN, "WARNING"), (COLOR_BAD, "ERROR")]:
         cv2.circle(image, (x, legend_y - int(7 * S)), max(7, int(9 * S)), color, -1, cv2.LINE_AA)
         put_text(image, label, (x + int(28 * S), legend_y), scale, COLOR_TEXT, thick)
         x += int(185 * S)
-
     prefix = "TIP:"
     tip_x = int(70 * S)
     put_text(image, prefix, (tip_x, tip_y), scale, COLOR_GOOD, thick)
@@ -1080,11 +1062,9 @@ def draw_bottom_legend(image, tip):
     max_width = img_w - text_x - int(25 * S)
     put_text(image, fit_text_to_width(tip, max_width, scale, thick), (text_x, tip_y), scale, COLOR_TEXT, thick)
 
-
 def draw_pose_only(image, result):
     if result is None:
         return
-
     img_h, img_w = image.shape[:2]
     S = max(img_h, img_w) / 800.0
     line_thick = max(3, int(5 * S))
@@ -1116,14 +1096,11 @@ def draw_pose_only(image, result):
             t = ((ex - sx) * ldx + (ey - sy) * ldy) / ll2
             foot = (int(sx + t * ldx), int(sy + t * ldy))
             cv2.line(image, elbow, foot, COLOR_DROP, drop_thick, cv2.LINE_AA)
-
     for pt in (shoulder, wrist, hip):
         cv2.circle(image, pt, joint_r, COLOR_JOINT, -1, cv2.LINE_AA)
         cv2.circle(image, pt, joint_r, (20, 20, 20), outline, cv2.LINE_AA)
-
     cv2.circle(image, elbow, elbow_r, result["elbow_color"], -1, cv2.LINE_AA)
     cv2.circle(image, elbow, elbow_r, (20, 20, 20), outline, cv2.LINE_AA)
-
 
 def draw_front_torso_guide(image, points):
     needed = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
@@ -1139,36 +1116,27 @@ def draw_front_torso_guide(image, points):
     cv2.line(image, rh, lh, guide, 2, cv2.LINE_AA)
     cv2.line(image, lh, ls, guide, 2, cv2.LINE_AA)
 
-
 def result_by_side(results, side):
     for r in results:
         if r is not None and r.get("side") == side:
             return r
     return None
 
-
 def combined_level(*levels):
     return max(levels, key=level_rank)
-
 
 def position_text(result):
     return "UP" if result["is_up"] else "DOWN" if result["is_down"] else "MID-REP"
 
-
-
 def side_elbow_correction_tip(result):
     status = result.get("elbow_status", "")
     level = result.get("elbow_level", LEVEL_GOOD)
-
     if level not in [LEVEL_WARNING, LEVEL_ERROR]:
         return "Elbow close to torso"
-
     if "BACKWARD" in status:
         return "Bring elbow forward and keep it close to torso"
-
     if "FORWARD" in status:
         return "Move elbow backward and keep it close to torso"
-
     return result.get("elbow_tip", "Keep elbow close to torso")
 
 def arm_detail_lines(result):
@@ -1176,7 +1144,6 @@ def arm_detail_lines(result):
         tip_text = side_elbow_correction_tip(result)
     else:
         tip_text = result["elbow_tip"]
-
     lines = [
         f"Arm   : {result['elbow_angle']:.1f} deg -> {position_text(result)}",
         f"Back  : {result['spine_angle']:.1f} deg -> {result['spine_status']}",
@@ -1351,12 +1318,9 @@ def analyze_points_for_frame(points):
         right_result = check_side_view(points, "right")
         primary_side, _ = side_selection_signal(points)
         results = filter_results_by_primary_side([left_result, right_result], primary_side)
-
     else:
         results = []
-
     return view, view_ratio, results
-
 
 def result_overall_level(view, results):
     active = [r for r in results if r is not None]
@@ -1389,8 +1353,6 @@ def get_rep_angles(view, results):
     # For side view, results have already been filtered by the stable primary-side
     # tracker, so do not switch arms here based on warning/error severity.
     return [active[0]["elbow_angle"]]
-
-
 
 class StableViewTracker:
     """
@@ -1649,12 +1611,9 @@ def main():
     elif os.path.isdir(output_path):
         stem = os.path.splitext(os.path.basename(video_path))[0]
         output_path = os.path.join(output_path, f"{stem}_video_result.mp4")
-
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(output_path, fourcc, input_fps, (width, height))
-
     model_path = ensure_model_downloaded()
     base_options = mp_python.BaseOptions(model_asset_path=model_path)
     options = mp_vision.PoseLandmarkerOptions(

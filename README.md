@@ -3,11 +3,12 @@ Welcome to the **TRU Motion Project** documentation. This document provides an o
 ---
 ## (1) Project Context
 The **TRU Motion Project** is a fitness tracking and posture analysis ecosystem designed to help users log their health metrics and receive real-time, high-precision form feedback on physical exercises.
-The project is organized into three primary components:
+The project is organized into the following primary components:
 1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
 2. **`exercise_scripts/weight_loss/`**: Computer vision engineers for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
 3. **`exercise_scripts/muscle_building/`**: Computer vision engineers for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
 4. **`exercise_scripts/full_body/`**: Computer vision engineers for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks), and bottom-position elbow-flare validation.
+5. **`exercise_scripts/Abs/`**: Computer vision engineers for core/abs exercises (e.g., side-view crunch analysis). Provides automatic visible-side selection, per-person hip-angle baseline calibration, knee-bend gating, over-flexion detection, mid-UP peak splitting, rise-episode invalid counting, and annotated video output.
 ---
 ## (2) Project Architecture
 The directory structure and core modules are organized as follows:
@@ -21,13 +22,17 @@ d:/TRU Motion Project/
 │   ├── models/
 │   │   └── pose_landmarker_full.task  # Pre-trained MediaPipe Pose Landmarker model
 │   ├── images/                        # Input/output images organized by category
+│   │   ├── abs/                       # Abs/crunch test & processed images
 │   │   ├── muscle_building/           # Muscle building test & processed images
 │   │   ├── push_ups/                  # Push-ups test & processed images
 │   │   └── weight_loss/               # Weight loss test & processed images
 │   ├── videos/                        # Input/output videos organized by category
+│   │   ├── abs/
 │   │   ├── muscle_building/
 │   │   ├── push_ups/
 │   │   └── weight_loss/
+│   ├── Abs/                           # Abs/core exercise scripts
+│   │   └── abs.py                     # Side-view crunch form tracker & rep counter
 │   ├── full_body/                     # Full-body exercise scripts
 │   │   └── push_ups.py                # Side-view push-up form tracker & rep counter
 │   ├── muscle_building/               # Muscle-building exercise scripts
@@ -76,6 +81,22 @@ d:/TRU Motion Project/
 - **`auth/jwt_handler.py`**: Handles creation and decoding of JWT access tokens.
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
 
+#### exercise_scripts/Abs/abs.py
+- **Side-View Crunch Counter**: Processes side-on video with MediaPipe Pose Landmarker (`VIDEO` mode). Tracks shoulder–hip–knee hip angle for curl ROM and hip–knee–ankle knee angle for setup form.
+- **Visible-Side Selection (`select_best_side`, `calculate_side_score`)**: Locks LEFT or RIGHT using landmark visibility/presence plus torso/thigh/shin length heuristics.
+- **Position Gate (`side_landmarks_reliable`, `draw_position_gate_overlay`)**: Blocks skeleton/rep logic until shoulder, hip, knee, and ankle on the locked side are reliable (`VISIBILITY_THRESHOLD` / `PRESENCE_THRESHOLD = 0.50`).
+- **Landmark & Angle Smoothing**: EMA on joint pixels (`LANDMARK_SMOOTHING_ALPHA`) and angles (`ANGLE_SMOOTHING_ALPHA`), plus rolling median (`RollingMedian`, window 7) before state transitions.
+- **Per-Person Hip Baseline (`HipCalibration`)**: Non-blocking down-position baseline with refinement window, slow upward adapt while down, and target-ROM adaptation after valid full-depth reps (`FULL_REP_RATIO` / `PARTIAL_REP_RATIO`).
+- **Knee Gate**: Absolute knee band `40°–95°` (`KNEE_ANGLE_MIN` / `KNEE_ANGLE_MAX`) with warning margins; bad knee form marks the attempt invalid.
+- **Over-Flexion Check (`classify_hip_frame`)**: Flags "torso too close to the knees" when hip < `ABSOLUTE_MIN_HIP_ANGLE` (40°) or hip < `baseline − MAX_CRUNCH_ROM_DEG` (42°).
+- **Down ↔ Up State Machine**: Confirmed transitions with vote window (`STAGE_CONFIRM_FRAMES` / `STAGE_CONFIRM_WINDOW_FRAMES`), dwell time, and minimum ROM (`MIN_VALID_ROM_DEG = 8°`).
+- **Mid-UP Peak Split**: On ascent ≥ 8° from a valley, scores immediately only if form is broken (`rep_broken`); form-OK valleys keep `min_hip` for full DOWN/EOF scoring. Mid-UP scores never update `target_rom`. Redip ≥ 8° opens a new valley. DOWN/EOF skip if mid-UP already scored that valley.
+- **Sub-Threshold Dip Tracker**: Small downward dips (≥ 3°) that return without reaching UP can count as invalid if bad knee form was seen during the dip.
+- **Rise Episode Tracker**: Hip openings above baseline with bad knees that settle near baseline count as invalid; UP clears rise without counting; EOF does not count open rises (avoids late blue-frame ticks). Mutual exclusion with dip; rearm after hip drops below baseline.
+- **Rep Scoring (`score_completed_attempt`, `evaluate_rep_depth`)**: GOOD / SHALLOW / TOO_SHALLOW vs calibrated target ROM; `rep_broken` forces BAD. EOF always flushes a `reached_up` attempt.
+- **Dynamic Skeleton & UI**: Blue (down/ready), green (good in-motion), yellow (warning), red (invalid); title pill, baseline tag, angle pills, and 3-row bottom status bar with contextual tips (`get_crunch_tip`).
+- **Path Configuration**: `__file__`-relative `ABS_*` dirs, `ensure_directories()`, and `resolve_video_path()` (bare names resolve from `videos/abs/test_videos/`). Default output: `videos/abs/processed_videos/{stem}_processed.mp4`.
+
 #### exercise_scripts/muscle_building/bicep_curl.py
 - **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using a multi-signal heuristic in `detect_view`: shoulder-width ratio, hip-width ratio, nose-outside-shoulder offset, and MediaPipe z-depth. Depth separation (`FRONT_DEPTH_MAX_Z_DIFF`) is checked inside the `strong_front` condition itself, preventing side-view videos from being misclassified as front-view.
 - **Math Helpers**: Computes elbow angles (`angle_between_three_points`), spine lean (`spine_lean_angle`), and signed elbow-to-torso drift ratios (`signed_elbow_position`).
@@ -119,7 +140,7 @@ d:/TRU Motion Project/
 ---
 ## (3) Code Style
 To keep the codebase maintainable and uniform, follow these styling patterns:
-- **Modular Architecture**: Route configurations are decoupled from controller/handler functions (`handlers/`) and business-logic operations (`services/`). Exercise scripts are separated by goal category (`muscle_building/`, `weight_loss/`).
+- **Modular Architecture**: Route configurations are decoupled from controller/handler functions (`handlers/`) and business-logic operations (`services/`). Exercise scripts are separated by goal category (`Abs/`, `muscle_building/`, `weight_loss/`, `full_body/`).
 - **Data Validation & Typing**:
   - Leverage Pydantic models for incoming request bodies and query parameters.
   - Enforce type hints throughout all function definitions and return statements.
@@ -216,6 +237,34 @@ python exercise_scripts/full_body/push_ups.py
 python exercise_scripts/full_body/push_ups.py Video1.mp4
 ```
 
+### 7. Run Abs / Crunch Analyzer
+
+Analyze a side-view crunch video (run from the project root). Defaults to `abs3.mp4` when no input is given:
+
+```bash
+python exercise_scripts/Abs/abs.py [video_path] [output_path]
+```
+
+| Argument | Description | Required |
+|---|---|---|
+| `[video_path]` | Path to input video (default: `abs3.mp4`). Bare filenames are auto-resolved from `videos/abs/test_videos/`. | ❌ Optional |
+| `[output_path]` | Path for the annotated output video (default: `videos/abs/processed_videos/{stem}_processed.mp4`). | ❌ Optional |
+
+**Examples:**
+```bash
+# Default input (abs3.mp4 from test_videos/)
+python exercise_scripts/Abs/abs.py
+
+# Bare filename — auto-resolved from test_videos/
+python exercise_scripts/Abs/abs.py abs6.mp4
+
+# Explicit output path
+python exercise_scripts/Abs/abs.py abs3.mp4 exercise_scripts/videos/abs/processed_videos/abs3_custom.mp4
+```
+
+The annotated result video is saved automatically to:
+`exercise_scripts/videos/abs/processed_videos/`
+
 ---
 
 ## (6) Implementation Status
@@ -231,7 +280,7 @@ The progress and current status of system features are summarized below:
 - [x] **State-Machine Repetition Counter (Squats)**: Debounced threshold-driven counting of reps.
 - [x] **Custom Heel-Lift Metrics**: Calibration logic with depth-aware threshold mappings.
 - [x] **Crossover & View Alignment Checks**: Frontal view angle warning and toe location correction.
-- [x] **Exercise Script Organization**: Scripts restructured into `muscle_building/` and `weight_loss/` categories under `exercise_scripts/`.
+- [x] **Exercise Script Organization**: Scripts restructured into `Abs/`, `muscle_building/`, `weight_loss/`, and `full_body/` categories under `exercise_scripts/`.
 - [x] **Bicep Curl Form Analyzer**: Static image analysis with elbow drift detection (forward/backward via z-depth), spine lean check, and annotated visual output.
 - [x] **Bicep Curl Dual-View Detection**: Automatic side vs. front view classification using shoulder-width ratio and MediaPipe z-depth (`detect_view`), with view-appropriate validation pipelines applied per detection.
 - [x] **Bicep Curl Front View Validation**: Elbow outward flare detection relative to shoulder width (`classify_front_elbow_flare`) and spine lean checks for both arms independently in front view.
@@ -259,6 +308,11 @@ The progress and current status of system features are summarized below:
 - [x] **Push-Up Position Gate & Overlay**: Multi-joint visibility check preventing skeleton rendering until all required side landmarks are in frame, displaying missing landmark feedback.
 - [x] **Push-Up Modern UI & Dynamic Skeleton**: Styled title pill, 3-row status bar with real-time tips, full skeleton rendering with knee joint, and blue/green/yellow/red skeleton states.
 - [x] **Push-Up Webcam & Video Support**: Supports live camera selfie-view stream (with frame mirroring) and offline video file analysis with processed video output generation.
+- [x] **Abs / Side-View Crunch Analyzer**: Video-mode crunch counter using hip (shoulder–hip–knee) ROM and knee (hip–knee–ankle) gating, with visible-side lock, position gate, and annotated output under `videos/abs/processed_videos/`.
+- [x] **Abs Per-Person Hip Baseline**: Non-blocking down-position calibration (`HipCalibration`) with refinement window, slow upward adapt, and target-ROM adaptation after valid full-depth reps.
+- [x] **Abs Knee Gate & Over-Flexion**: Absolute knee band `40°–95°`; over-flexion when hip < 40° or hip < `baseline − MAX_CRUNCH_ROM_DEG` (42°).
+- [x] **Abs Mid-UP Peak Split & Rise/Dip Invalids**: Mid-UP scores only broken-form valleys immediately; form-OK valleys wait for DOWN/EOF. Sub-threshold dips and rise episodes with bad knees increment invalid counts without double-counting UP/EOF.
+- [ ] **Abs Webcam / Live Mode**: Live webcam stream support for the crunch analyzer. *(Pending)*
 
 ---
 
@@ -274,10 +328,10 @@ Developers must strictly adhere to the following rules during modification and e
 4. **Database Connection Management**: Use the database dependency generator `get_db` to ensure that connections are automatically closed and cleaned up in routers.
 5. **Standardized Response Envelopes**: All custom handler responses must return JSONs matching the unified status keys (`status`, `code`, `message`, `errors`).
 6. **Elbow Drift Direction (Side View)**: In the bicep curl analyzer, determine forward/backward elbow drift using `determine_side_facing` and `classify_drift_direction_by_signed_ratio`. Do not use raw z-depth alone (`classify_drift_direction_by_z`) for elbow direction — it is less reliable across varying camera distances. Z-depth is still used as one of multiple signals in `detect_view`.
-7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`muscle_building/` or `weight_loss/`). Do not place analyzer scripts in the project root.
+7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`Abs/`, `muscle_building/`, `weight_loss/`, or `full_body/`). Do not place analyzer scripts in the project root.
 8. **View Detection Consistency**: In the bicep curl analyzer, always use `detect_view` to classify the camera angle before running form checks. Never hard-code a single view — side and front validations use different metrics and must not be mixed.
 9. **Stable View Locking in Video Mode**: When processing video files, always pass the raw `detect_view` output through `StableViewTracker` before dispatching to `check_front_view` / `check_side_view`. Never use the raw per-frame view directly — single misclassified frames will corrupt both drawing and rep-counting.
-10. **Video Output Directory**: Processed videos must be saved to the designated processed directory (e.g., `MUSCLE_BUILDING_PROCESSED_VIDEOS` or `PUSH_UPS_PROCESSED_VIDEOS`). Do not save video outputs to image directories.
+10. **Video Output Directory**: Processed videos must be saved to the designated processed directory (e.g., `ABS_PROCESSED_VIDEOS`, `MUSCLE_BUILDING_PROCESSED_VIDEOS`, or `PUSH_UPS_PROCESSED_VIDEOS`). Do not save video outputs to image directories.
 11. **Front-View Flare Measurement**: Always pass `FrontFormStabilizer` into `check_front_view` during video processing. Do not use the raw per-frame shoulder width or raw flare ratio directly for thresholding — they are too noisy on partial rotations and distance changes. Raw values are available in the result dict as `raw_shoulder_width` and `raw_flare_ratio` for debugging only.
 12. **Low-Confidence Frame Handling**: Never escalate a low-confidence frame (small shoulder width or landmark visibility < 0.65) to `LEVEL_ERROR` in the front-view flare check. Pass `low_confidence=True` to `classify_flare_level` so those frames are capped at `LEVEL_WARNING`.
 13. **Rep Validity Must Be Time-Based**: In `CurlRepCounter`, rep quality is decided by elapsed milliseconds, not frame counts. Always pass `timestamp_ms` to `counter.update()`. Do not count consecutive error frames — that logic is FPS-dependent and was removed.
@@ -288,3 +342,7 @@ Developers must strictly adhere to the following rules during modification and e
 18. **Push-Up Position Gate**: Do not draw skeleton lines or perform rep counting until all required landmarks (shoulder, elbow, wrist, hip, knee, ankle) for the selected side are visible above `VISIBILITY_THRESHOLD = 0.50`. Display `draw_position_gate_overlay` with missing joint labels when gate criteria are not met.
 19. **Push-Up Skeleton Dynamic Colors**: Use `get_pushup_skeleton_color` to render the skeleton in Blue (ready/start position), Green (good form in-motion), Yellow (cosmetic warning band), or Red (sustained invalid form).
 20. **Push-Up Webcam Mirroring**: Always mirror frames for live webcam input (`cv2.flip(frame, 1)`) for natural selfie view while keeping original frame orientation for video files.
+21. **Abs Path Resolution**: In `abs.py`, use `__file__`-relative `ABS_*` constants, `ensure_directories()`, and `resolve_video_path()`. Do not hard-code absolute disk paths for models, test videos, or processed outputs.
+22. **Abs Position Gate**: Do not draw skeleton lines or run crunch scoring until shoulder, hip, knee, and ankle on the locked side pass `side_landmarks_reliable` (`VISIBILITY_THRESHOLD` / `PRESENCE_THRESHOLD = 0.50`). Use `draw_position_gate_overlay` when the gate fails.
+23. **Abs Mid-UP Scoring**: On ascent ≥ 8° from a valley, score immediately only when `rep_broken` is true (`update_target=False`). Form-OK valleys keep `min_hip` for DOWN/EOF. Never update `target_rom` from mid-UP scores. Skip DOWN/EOF scoring if that valley was already scored mid-UP.
+24. **Abs Rise vs Dip Mutual Exclusion**: Rise and dip episode trackers must not both count the same motion. UP clears an open rise without incrementing invalid; EOF must not count open rises (avoids late blue-frame ticks). Rearm rise only after hip drops below baseline.
