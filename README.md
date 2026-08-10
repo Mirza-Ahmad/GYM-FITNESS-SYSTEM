@@ -8,7 +8,7 @@ The project is organized into the following primary components:
 2. **`exercise_scripts/weight_loss/`**: Computer vision engineers for weight-loss-focused exercises (e.g., squat analysis) utilizing **MediaPipe Pose Landmarker** and **OpenCV**. Tracks, counts, and analyzes exercise form from static images, video files, or a live webcam stream.
 3. **`exercise_scripts/muscle_building/`**: Computer vision engineers for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
 4. **`exercise_scripts/full_body/`**: Computer vision engineers for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks), and bottom-position elbow-flare validation.
-5. **`exercise_scripts/Abs/`**: Computer vision engineers for core/abs exercises (e.g., side-view crunch analysis). Provides automatic visible-side selection, per-person hip-angle baseline calibration, knee-bend gating, over-flexion detection, mid-UP peak splitting, rise-episode invalid counting, and annotated video output.
+5. **`exercise_scripts/Abs/`**: Computer vision engineers for core/abs exercises (e.g., side-view crunch analysis). Supports video files and live webcam with threaded capture; provides automatic visible-side selection, per-person hip-angle baseline calibration, knee-bend gating (tucked/straight Invalids), over-flexion detection, independent webcam scoring, mid-UP form-Invalid splitting, rise/dip invalid counting (video), occlusion discard, and annotated/timestamped video output.
 ---
 ## (2) Project Architecture
 The directory structure and core modules are organized as follows:
@@ -82,20 +82,21 @@ d:/TRU Motion Project/
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
 
 #### exercise_scripts/Abs/abs.py
-- **Side-View Crunch Counter**: Processes side-on video with MediaPipe Pose Landmarker (`VIDEO` mode). Tracks shoulder–hip–knee hip angle for curl ROM and hip–knee–ankle knee angle for setup form.
-- **Visible-Side Selection (`select_best_side`, `calculate_side_score`)**: Locks LEFT or RIGHT using landmark visibility/presence plus torso/thigh/shin length heuristics.
-- **Position Gate (`side_landmarks_reliable`, `draw_position_gate_overlay`)**: Blocks skeleton/rep logic until shoulder, hip, knee, and ankle on the locked side are reliable (`VISIBILITY_THRESHOLD` / `PRESENCE_THRESHOLD = 0.50`).
-- **Landmark & Angle Smoothing**: EMA on joint pixels (`LANDMARK_SMOOTHING_ALPHA`) and angles (`ANGLE_SMOOTHING_ALPHA`), plus rolling median (`RollingMedian`, window 7) before state transitions.
-- **Per-Person Hip Baseline (`HipCalibration`)**: Non-blocking down-position baseline with refinement window, slow upward adapt while down, and target-ROM adaptation after valid full-depth reps (`FULL_REP_RATIO` / `PARTIAL_REP_RATIO`).
-- **Knee Gate**: Absolute knee band `40°–95°` (`KNEE_ANGLE_MIN` / `KNEE_ANGLE_MAX`) with warning margins; bad knee form marks the attempt invalid.
+- **Side-View Crunch Counter**: Processes side-on video or live webcam with MediaPipe Pose Landmarker (`VIDEO` mode). Tracks shoulder–hip–knee hip angle for curl ROM and hip–knee–ankle knee angle for setup form.
+- **Webcam Capture (`open_webcam_robust`, `WebcamStream`)**: Robust camera open (Windows backends/resolutions) plus threaded non-blocking reader that keeps only the latest frame. Live frames are mirrored; analysis is throttled at `WEBCAM_PROCESS_FPS` (15) and capped at `WEBCAM_MAX_ANALYSIS_WIDTH` (640).
+- **Visible-Side Selection (`select_best_side`, `calculate_side_score`)**: Locks LEFT or RIGHT using landmark visibility/presence plus torso/thigh/shin length heuristics. Webcam uses lower knee/ankle visibility thresholds (`WEBCAM_KNEE_ANKLE_* = 0.30`) and side re-lock / landmark hold grace.
+- **Position Gate (`side_landmarks_reliable`, `draw_position_gate_overlay`)**: Blocks skeleton/rep logic until shoulder, hip, knee, and ankle on the locked side are reliable (`VISIBILITY_THRESHOLD` / `PRESENCE_THRESHOLD = 0.50`). On webcam, a time-based crunch setup gate (`SETUP_CONFIRM_SECONDS`, soft leave re-lock via `WEBCAM_LEAVE_LYING_SECONDS`) withholds scoring until lying side-view setup is confirmed; gate frames still show the full last-rep status bar (`gate_hud_kwargs`).
+- **Landmark & Angle Smoothing**: Video uses EMA on joint pixels (`LANDMARK_SMOOTHING_ALPHA`) and angles (`ANGLE_SMOOTHING_ALPHA`) plus rolling median (`RollingMedian`, window 7). Webcam uses faster alphas (`WEBCAM_*`), time-based median (`WEBCAM_MEDIAN_WINDOW_SECONDS`), and time-based stage voting (`WEBCAM_STAGE_VOTE_WINDOW_SECONDS` / `WEBCAM_STAGE_CONFIRM_COUNT`).
+- **Per-Person Hip Baseline (`HipCalibration`)**: Non-blocking down-position baseline with refinement window and slow upward adapt while down. Video also adapts `target_rom` after valid full-depth reps (`FULL_REP_RATIO` / `PARTIAL_REP_RATIO`); webcam scoring does not couple reps through `target_rom`.
+- **Knee Gate**: Absolute knee band `50°–95°` (`KNEE_ANGLE_MIN` / `KNEE_ANGLE_MAX`) with warning margins; knees too tucked (`<50°`) or too straight (`>95°`) mark the attempt invalid when a real curl is scored.
 - **Over-Flexion Check (`classify_hip_frame`)**: Flags "torso too close to the knees" when hip < `ABSOLUTE_MIN_HIP_ANGLE` (40°) or hip < `baseline − MAX_CRUNCH_ROM_DEG` (42°).
-- **Down ↔ Up State Machine**: Confirmed transitions with vote window (`STAGE_CONFIRM_FRAMES` / `STAGE_CONFIRM_WINDOW_FRAMES`), dwell time, and minimum ROM (`MIN_VALID_ROM_DEG = 8°`).
-- **Mid-UP Peak Split**: On ascent ≥ 8° from a valley, scores immediately only if form is broken (`rep_broken`); form-OK valleys keep `min_hip` for full DOWN/EOF scoring. Mid-UP scores never update `target_rom`. Redip ≥ 8° opens a new valley. DOWN/EOF skip if mid-UP already scored that valley.
-- **Sub-Threshold Dip Tracker**: Small downward dips (≥ 3°) that return without reaching UP can count as invalid if bad knee form was seen during the dip.
-- **Rise Episode Tracker**: Hip openings above baseline with bad knees that settle near baseline count as invalid; UP clears rise without counting; EOF does not count open rises (avoids late blue-frame ticks). Mutual exclusion with dip; rearm after hip drops below baseline.
-- **Rep Scoring (`score_completed_attempt`, `evaluate_rep_depth`)**: GOOD / SHALLOW / TOO_SHALLOW vs calibrated target ROM; `rep_broken` forces BAD. EOF always flushes a `reached_up` attempt.
-- **Dynamic Skeleton & UI**: Blue (down/ready), green (good in-motion), yellow (warning), red (invalid); title pill, baseline tag, angle pills, and 3-row bottom status bar with contextual tips (`get_crunch_tip`).
-- **Path Configuration**: `__file__`-relative `ABS_*` dirs, `ensure_directories()`, and `resolve_video_path()` (bare names resolve from `videos/abs/test_videos/`). Default output: `videos/abs/processed_videos/{stem}_processed.mp4`.
+- **Down ↔ Up State Machine**: Confirmed transitions with vote window (`STAGE_CONFIRM_FRAMES` / `STAGE_CONFIRM_WINDOW_FRAMES` on video; time-based on webcam), dwell time, and minimum ROM (`MIN_VALID_ROM_DEG = 8°` video; `WEBCAM_MIN_VALID_ROM_DEG = 12°` webcam). Webcam soft-recovers stuck UP stages near baseline (`WEBCAM_STAGE_RECOVER_SECONDS`).
+- **Mid-UP Peak Split**: On ascent from a valley, form-OK valleys keep `min_hip` for DOWN/EOF scoring. Webcam mid-UP Invalid fires only when `rep_broken`, achieved ROM ≥ `WEBCAM_MIN_FORM_INVALID_ROM_DEG` (18°), and `score_quality_ok`. Mid-UP scores never update `target_rom`. Redip opens a new valley; DOWN/EOF skip if mid-UP already scored that valley.
+- **Sub-Threshold Dip Tracker (video only)**: Small downward dips (≥ 3°) that return without reaching UP can count as invalid only if knees were too straight (`knee_too_straight`) during the dip — tucked knees do not fire DIP Invalids. Disabled on webcam.
+- **Rise Episode Tracker (video only)**: Hip openings above baseline with knees too straight that settle near baseline count as invalid; UP clears rise without counting; EOF does not count open rises. Mutual exclusion with dip; rearm after hip drops below baseline. Disabled on webcam.
+- **Rep Scoring (`score_completed_attempt`, `evaluate_rep_depth`)**: Video: GOOD / SHALLOW / TOO_SHALLOW vs calibrated `target_rom`; `rep_broken` forces BAD. Webcam (`independent=True`): absolute ROM + form only (no `TOO_SHALLOW` / no `target_rom` update); each curl is independent. Webcam valleys use `webcam_valley_counts` so tiny form-on-shallow noise is discarded; leave/EOF uses `score_open_webcam_valley_if_any` with `valley_quality_ok` and hip/ROM plausibility so occlusion never increments Valid or Invalid.
+- **Dynamic Skeleton & UI**: Blue (down/ready), green (good in-motion), yellow (warning), red (invalid); title pill, baseline tag, angle pills, and 3-row bottom status bar with contextual tips (`get_crunch_tip`, including hands-on-chest/neck guidance).
+- **Path Configuration**: `__file__`-relative `ABS_*` dirs, `ensure_directories()`, `resolve_source()`, and `resolve_video_path()` (bare names resolve from `videos/abs/test_videos/`; integer args open webcam). Default outputs: `videos/abs/processed_videos/{stem}_processed.mp4` for files, or timestamped `webcam_YYYYMMDD_HHMMSS_processed.mp4` for live, plus a raw mirrored clip `webcam_YYYYMMDD_HHMMSS.mp4` under `videos/abs/test_videos/`.
 
 #### exercise_scripts/muscle_building/bicep_curl.py
 - **Dual View Support**: Automatically detects whether the user is in a **side view** or **front view** using a multi-signal heuristic in `detect_view`: shoulder-width ratio, hip-width ratio, nose-outside-shoulder offset, and MediaPipe z-depth. Depth separation (`FRONT_DEPTH_MAX_Z_DIFF`) is checked inside the `strong_front` condition itself, preventing side-view videos from being misclassified as front-view.
@@ -239,16 +240,16 @@ python exercise_scripts/full_body/push_ups.py Video1.mp4
 
 ### 7. Run Abs / Crunch Analyzer
 
-Analyze a side-view crunch video (run from the project root). Defaults to `abs3.mp4` when no input is given:
+Analyze a side-view crunch from a video file or live webcam (run from the project root). Defaults to `abs3.mp4` when no input is given:
 
 ```bash
-python exercise_scripts/Abs/abs.py [video_path] [output_path]
+python exercise_scripts/Abs/abs.py [source] [output_path]
 ```
 
 | Argument | Description | Required |
 |---|---|---|
-| `[video_path]` | Path to input video (default: `abs3.mp4`). Bare filenames are auto-resolved from `videos/abs/test_videos/`. | ❌ Optional |
-| `[output_path]` | Path for the annotated output video (default: `videos/abs/processed_videos/{stem}_processed.mp4`). | ❌ Optional |
+| `[source]` | Video path or webcam index `0` / `1` (default: `abs3.mp4`). Bare video filenames are auto-resolved from `videos/abs/test_videos/`. | ❌ Optional |
+| `[output_path]` | Path for the annotated output video. Defaults: `{stem}_processed.mp4` for files; timestamped `webcam_YYYYMMDD_HHMMSS_processed.mp4` for live. | ❌ Optional |
 
 **Examples:**
 ```bash
@@ -258,9 +259,19 @@ python exercise_scripts/Abs/abs.py
 # Bare filename — auto-resolved from test_videos/
 python exercise_scripts/Abs/abs.py abs6.mp4
 
+# Live webcam (camera 0 or 1) — mirrored selfie view, analyzed at 15 FPS
+python exercise_scripts/Abs/abs.py 0
+python exercise_scripts/Abs/abs.py 1
+
 # Explicit output path
 python exercise_scripts/Abs/abs.py abs3.mp4 exercise_scripts/videos/abs/processed_videos/abs3_custom.mp4
 ```
+
+Live webcam notes:
+- Frames are mirrored for a natural selfie view; capture uses `open_webcam_robust` + threaded `WebcamStream`.
+- MediaPipe / scoring run at **15 FPS**; skeleton and scoring stay gated until side-view crunch setup is held for `SETUP_CONFIRM_SECONDS` (knees in `50°–95°`, hip ≥ `SETUP_MIN_HIP_DEG`, lying side-on). Leaving the lying pose soft-relocks after `WEBCAM_LEAVE_LYING_SECONDS`; the gate overlay keeps the last-rep status bar.
+- Annotated output is saved under `exercise_scripts/videos/abs/processed_videos/` as `webcam_YYYYMMDD_HHMMSS_processed.mp4`.
+- A raw mirrored clip (no landmarks/HUD) is also saved under `exercise_scripts/videos/abs/test_videos/` as `webcam_YYYYMMDD_HHMMSS.mp4`.
 
 The annotated result video is saved automatically to:
 `exercise_scripts/videos/abs/processed_videos/`
@@ -308,12 +319,11 @@ The progress and current status of system features are summarized below:
 - [x] **Push-Up Position Gate & Overlay**: Multi-joint visibility check preventing skeleton rendering until all required side landmarks are in frame, displaying missing landmark feedback.
 - [x] **Push-Up Modern UI & Dynamic Skeleton**: Styled title pill, 3-row status bar with real-time tips, full skeleton rendering with knee joint, and blue/green/yellow/red skeleton states.
 - [x] **Push-Up Webcam & Video Support**: Supports live camera selfie-view stream (with frame mirroring) and offline video file analysis with processed video output generation.
-- [x] **Abs / Side-View Crunch Analyzer**: Video-mode crunch counter using hip (shoulder–hip–knee) ROM and knee (hip–knee–ankle) gating, with visible-side lock, position gate, and annotated output under `videos/abs/processed_videos/`.
-- [x] **Abs Per-Person Hip Baseline**: Non-blocking down-position calibration (`HipCalibration`) with refinement window, slow upward adapt, and target-ROM adaptation after valid full-depth reps.
-- [x] **Abs Knee Gate & Over-Flexion**: Absolute knee band `40°–95°`; over-flexion when hip < 40° or hip < `baseline − MAX_CRUNCH_ROM_DEG` (42°).
-- [x] **Abs Mid-UP Peak Split & Rise/Dip Invalids**: Mid-UP scores only broken-form valleys immediately; form-OK valleys wait for DOWN/EOF. Sub-threshold dips and rise episodes with bad knees increment invalid counts without double-counting UP/EOF.
-- [ ] **Abs Webcam / Live Mode**: Live webcam stream support for the crunch analyzer. *(Pending)*
-
+- [x] **Abs / Side-View Crunch Analyzer**: Crunch counter using hip (shoulder–hip–knee) ROM and knee (hip–knee–ankle) gating, with visible-side lock, position gate, and annotated output under `videos/abs/processed_videos/`. Supports video files and live webcam (`0` / `1`).
+- [x] **Abs Per-Person Hip Baseline**: Non-blocking down-position calibration (`HipCalibration`) with refinement window and slow upward adapt. Video adapts `target_rom` after valid full-depth reps; webcam scoring is independent and does not couple reps through `target_rom`.
+- [x] **Abs Knee Gate & Over-Flexion**: Absolute knee band `50°–95°` (tucked `<50°` or straight `>95°` Invalid on a real curl); over-flexion when hip < 40° or hip < `baseline − MAX_CRUNCH_ROM_DEG` (42°).
+- [x] **Abs Mid-UP Peak Split & Rise/Dip Invalids**: Webcam mid-UP Invalid only when `rep_broken`, ROM ≥ `WEBCAM_MIN_FORM_INVALID_ROM_DEG` (18°), and `score_quality_ok`; form-OK valleys wait for DOWN/soft-recover/EOF. Video sub-threshold dips and rise episodes increment Invalid only for knees too straight (`knee_too_straight`); DIP/RISE are disabled on webcam.
+- [x] **Abs Webcam / Live Mode**: Threaded `WebcamStream` with mirrored selfie view, 15 FPS analysis throttle, time-based setup confirm / soft leave re-lock, independent absolute-ROM scoring (`WEBCAM_MIN_VALID_ROM_DEG = 12°`), occlusion discard on leave/EOF (`valley_quality_ok`), full last-rep HUD on gate frames, and timestamped processed + raw webcam outputs.
 ---
 
 ## (7) Critical Rules
@@ -342,7 +352,10 @@ Developers must strictly adhere to the following rules during modification and e
 18. **Push-Up Position Gate**: Do not draw skeleton lines or perform rep counting until all required landmarks (shoulder, elbow, wrist, hip, knee, ankle) for the selected side are visible above `VISIBILITY_THRESHOLD = 0.50`. Display `draw_position_gate_overlay` with missing joint labels when gate criteria are not met.
 19. **Push-Up Skeleton Dynamic Colors**: Use `get_pushup_skeleton_color` to render the skeleton in Blue (ready/start position), Green (good form in-motion), Yellow (cosmetic warning band), or Red (sustained invalid form).
 20. **Push-Up Webcam Mirroring**: Always mirror frames for live webcam input (`cv2.flip(frame, 1)`) for natural selfie view while keeping original frame orientation for video files.
-21. **Abs Path Resolution**: In `abs.py`, use `__file__`-relative `ABS_*` constants, `ensure_directories()`, and `resolve_video_path()`. Do not hard-code absolute disk paths for models, test videos, or processed outputs.
-22. **Abs Position Gate**: Do not draw skeleton lines or run crunch scoring until shoulder, hip, knee, and ankle on the locked side pass `side_landmarks_reliable` (`VISIBILITY_THRESHOLD` / `PRESENCE_THRESHOLD = 0.50`). Use `draw_position_gate_overlay` when the gate fails.
-23. **Abs Mid-UP Scoring**: On ascent ≥ 8° from a valley, score immediately only when `rep_broken` is true (`update_target=False`). Form-OK valleys keep `min_hip` for DOWN/EOF. Never update `target_rom` from mid-UP scores. Skip DOWN/EOF scoring if that valley was already scored mid-UP.
-24. **Abs Rise vs Dip Mutual Exclusion**: Rise and dip episode trackers must not both count the same motion. UP clears an open rise without incrementing invalid; EOF must not count open rises (avoids late blue-frame ticks). Rearm rise only after hip drops below baseline.
+21. **Abs Path Resolution**: In `abs.py`, use `__file__`-relative `ABS_*` constants, `ensure_directories()`, `resolve_source()`, and `resolve_video_path()`. Do not hard-code absolute disk paths for models, test videos, or processed outputs. Integer CLI args open webcam indices. Live defaults write timestamped `webcam_YYYYMMDD_HHMMSS_processed.mp4` under `ABS_PROCESSED_VIDEOS` and a raw mirrored clip under `ABS_TEST_VIDEOS`.
+22. **Abs Position Gate**: Do not draw skeleton lines or run crunch scoring until shoulder, hip, knee, and ankle on the locked side pass `side_landmarks_reliable` (`VISIBILITY_THRESHOLD` / `PRESENCE_THRESHOLD = 0.50`). Use `draw_position_gate_overlay` when the gate fails, and pass last-rep HUD fields (`gate_hud_kwargs`) so Valid/Invalid counts and the last rep message remain visible after the user leaves the frame.
+23. **Abs Mid-UP Scoring**: Form-OK valleys keep `min_hip` for DOWN/EOF (or webcam soft-recover). Never update `target_rom` from mid-UP scores. Skip DOWN/EOF scoring if that valley was already scored mid-UP. On webcam, mid-UP Invalid fires only when `rep_broken` is true, achieved ROM ≥ `WEBCAM_MIN_FORM_INVALID_ROM_DEG` (18°), and `score_quality_ok`.
+24. **Abs Rise vs Dip Mutual Exclusion**: Rise and dip episode trackers are video-only and must not both count the same motion. DIP/RISE Invalids require knees too straight (`knee_too_straight`); tucked knees must not fire micro-movement Invalids. UP clears an open rise without incrementing invalid; EOF must not count open rises. Rearm rise only after hip drops below baseline. Do not run DIP/RISE Invalid increments on webcam.
+25. **Abs Webcam Setup Gate**: On live webcam, do not draw the skeleton or run scoring until crunch setup is confirmed (knee in `50°–95°`, hip ≥ `SETUP_MIN_HIP_DEG`, lying side-on held for `SETUP_CONFIRM_SECONDS`). Soft-relock when the user leaves the lying pose for `WEBCAM_LEAVE_LYING_SECONDS`. Mirror live frames with `cv2.flip(frame, 1)`; keep original orientation for video files. Analyze live at `WEBCAM_PROCESS_FPS` (15) via `WebcamStream` / `open_webcam_robust`.
+26. **Abs Webcam Independent Scoring**: Webcam reps must be scored with `independent=True` (absolute ROM vs `WEBCAM_MIN_VALID_ROM_DEG`, no `TOO_SHALLOW`, no `target_rom` update). Do not let one webcam curl’s depth change the validity threshold of the next.
+27. **Abs Occlusion Must Not Count**: Never increment Valid or Invalid from occluded or physically implausible webcam valleys. Use `webcam_valley_counts` / `webcam_valley_discard_reason` and leave/EOF plausibility (`valley_quality_ok`, hip/ROM bounds, `angles_physically_plausible`) so junk dips and track-loss frames are discarded.
