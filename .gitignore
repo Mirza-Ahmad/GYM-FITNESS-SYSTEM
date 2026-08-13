@@ -39,3 +39,14 @@ exercise_scripts/videos/abs/test_videos/*
 !exercise_scripts/videos/abs/test_videos/.gitkeep
 exercise_scripts/videos/abs/processed_videos/*
 !exercise_scripts/videos/abs/processed_videos/.gitkeep
+
+exercise_scripts/images/keep_fit/test_images/*
+!exercise_scripts/images/keep_fit/test_images/.gitkeep
+exercise_scripts/images/keep_fit/processed_images/*
+!exercise_scripts/images/keep_fit/processed_images/.gitkeep
+
+# Keep keep_fit video folders; ignore all contents (videos also covered by *.mp4)
+exercise_scripts/videos/keep_fit/test_videos/*
+!exercise_scripts/videos/keep_fit/test_videos/.gitkeep
+exercise_scripts/videos/keep_fit/processed_videos/*
+!exercise_scripts/videos/keep_fit/processed_videos/.gitkeep

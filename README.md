@@ -9,6 +9,7 @@ The project is organized into the following primary components:
 3. **`exercise_scripts/muscle_building/`**: Computer vision engineers for muscle-building exercises (e.g., bicep curl analysis). Provides automatic side/front view detection, elbow drift and flare detection, symmetry checks, and spine alignment validation.
 4. **`exercise_scripts/full_body/`**: Computer vision engineers for full-body exercises (e.g., push-up analysis). Provides automatic visible-side selection, elbow-angle repetition counting, hip sagging/piking detection, phase-based hand-placement checks (top-position wrist placement and bottom-position forearm tilt checks), and bottom-position elbow-flare validation.
 5. **`exercise_scripts/Abs/`**: Computer vision engineers for core/abs exercises (e.g., side-view crunch analysis). Supports video files and live webcam with threaded capture; provides automatic visible-side selection, per-person hip-angle baseline calibration, knee-bend gating (tucked/straight Invalids), over-flexion detection, independent webcam scoring, mid-UP form-Invalid splitting, rise/dip invalid counting (video), occlusion discard, and annotated/timestamped video output.
+6. **`exercise_scripts/keep_fit/`**: Computer vision engineers for keep-fit / cardio exercises (e.g., front-view jumping jack analysis). Counts Valid/Invalid reps from video or webcam using arm elevation, normalized ankle spread, per-leg outward form gates, and unilateral warn-only feedback.
 ---
 ## (2) Project Architecture
 The directory structure and core modules are organized as follows:
@@ -23,11 +24,13 @@ d:/TRU Motion Project/
 │   │   └── pose_landmarker_full.task  # Pre-trained MediaPipe Pose Landmarker model
 │   ├── images/                        # Input/output images organized by category
 │   │   ├── abs/                       # Abs/crunch test & processed images
+│   │   ├── keep_fit/                  # Keep-fit / jumping jack test & processed images
 │   │   ├── muscle_building/           # Muscle building test & processed images
 │   │   ├── push_ups/                  # Push-ups test & processed images
 │   │   └── weight_loss/               # Weight loss test & processed images
 │   ├── videos/                        # Input/output videos organized by category
 │   │   ├── abs/
+│   │   ├── keep_fit/
 │   │   ├── muscle_building/
 │   │   ├── push_ups/
 │   │   └── weight_loss/
@@ -35,6 +38,8 @@ d:/TRU Motion Project/
 │   │   └── abs.py                     # Side-view crunch form tracker & rep counter
 │   ├── full_body/                     # Full-body exercise scripts
 │   │   └── push_ups.py                # Side-view push-up form tracker & rep counter
+│   ├── keep_fit/                      # Keep-fit / cardio exercise scripts
+│   │   └── jumping_jack_exercise.py   # Front-view jumping jack form tracker & rep counter
 │   ├── muscle_building/               # Muscle-building exercise scripts
 │   │   ├── __init__.py
 │   │   └── bicep_curl.py              # Bicep curl form checker (side & front view)
@@ -126,6 +131,18 @@ d:/TRU Motion Project/
 - **`WebcamStream`**: Implements a threaded reader to run camera frame grabs asynchronously, eliminating OpenCV processing lag.
 - **`SquatTracker`**: Coordinates state transitions (standing vs. squatting), evaluates rep quality metrics, and counts valid repetitions.
 
+#### exercise_scripts/keep_fit/jumping_jack_exercise.py
+- **Front-View Jumping Jack Counter**: Processes front-facing video or live webcam with MediaPipe Pose Landmarker (`VIDEO` mode). Tracks left/right arm elevation (`hip → shoulder → wrist`), normalized ankle spread (`ankle_distance / hip_width`), and per-leg outward ratios (`left_out` / `right_out` from hip midpoint).
+- **CLOSED → OPEN → CLOSED State Machine**: Confirms open/closed with a short frame window (`OPEN_CONFIRM_FRAMES` / `CLOSED_CONFIRM_FRAMES` = 3). Scores on return to CLOSED after a real attempt; EOF flush scores an open attempt if the clip ends mid-rep.
+- **Same-Frame Leg Peaks**: When spread sets a new peak, snapshot both `left_out` and `right_out` from that frame (do not use independent lifetime maxima for asymmetry — that invents phantom Uneven feet on return).
+- **Valid / Invalid ROM Scoring**: Valid when both arm peaks ≥ `ARM_OPEN_MIN` (150°), spread ≥ `SPREAD_OPEN_MIN` (1.90), both legs ≥ `LEG_OUT_OPEN_MIN` (0.75), no high-ROM weak side (`HIGH_SPREAD_MIN` / `WEAK_SIDE_AT_HIGH_SPREAD`), and absolute asymmetry ≤ `LEG_ASYM_MAX` (0.55). Combined Invalid messages via `invalid_detail` (e.g. `Arms not high enough + Feet not wide enough`).
+- **Unilateral Warn-Only**: One-arm-only with legs still, or one-leg form with arms down, is live feedback only (`Wrong position` / red UI) — does not increment Valid or Invalid.
+- **Webcam Attempt Gate**: Invalid counting requires arm+foot movement, or both arms at open height (arms-overhead incomplete jacks). Blocks sway-only false Invalids while standing.
+- **Position Gate**: Blocks counting until shoulders, wrists, hips, and ankles are visible (`VISIBILITY_THRESHOLD = 0.50`); shows a darkened “position yourself” overlay for front-facing full-body setup.
+- **Timestamps**: File video uses frame-index MediaPipe timestamps (`frame_index * 1000 / fps`); webcam uses wall-clock time.
+- **UI**: Title pill, shoulder/spread metric pills, dynamic skeleton colors (blue ready/CLOSED, yellow moving, green open, brief frame-based red after Invalid then blue in down). Bottom status bar: live label, Valid/Invalid counts, Last Rep status; tip row shows `WHY:` + full Invalid reason when last rep was BAD, otherwise normal `TIP:` guidance.
+- **Path Configuration**: `__file__`-relative `KEEP_FIT_*` dirs under `images/keep_fit/` and `videos/keep_fit/`; `ensure_directories()` creates `test_*` / `processed_*` on startup. Bare video names resolve from `videos/keep_fit/test_videos/`. Outputs go to `videos/keep_fit/processed_videos/` (`{stem}_processed.mp4` for files; timestamped `webcam_YYYYMMDD_HHMMSS_processed.mp4` for live).
+
 #### exercise_scripts/full_body/push_ups.py
 - **Visible-Side Selection (`select_side`, `side_quality_score`)**: Automatically detects and locks onto the visible side (left or right) using visibility and arm/body length metrics. Requires sustained other-side scores before switching to prevent noisy side-flipping.
 - **Position Gate Overlay (`check_pushup_position_gate`, `draw_position_gate_overlay`)**: Gates skeleton drawing and form analysis until key landmarks (shoulder, elbow, wrist, hip, knee, ankle) of the selected side are all visible (`VISIBILITY_THRESHOLD = 0.50`). Displays a darkened overlay specifying missing joints when positioning is incomplete.
@@ -141,7 +158,7 @@ d:/TRU Motion Project/
 ---
 ## (3) Code Style
 To keep the codebase maintainable and uniform, follow these styling patterns:
-- **Modular Architecture**: Route configurations are decoupled from controller/handler functions (`handlers/`) and business-logic operations (`services/`). Exercise scripts are separated by goal category (`Abs/`, `muscle_building/`, `weight_loss/`, `full_body/`).
+- **Modular Architecture**: Route configurations are decoupled from controller/handler functions (`handlers/`) and business-logic operations (`services/`). Exercise scripts are separated by goal category (`Abs/`, `keep_fit/`, `muscle_building/`, `weight_loss/`, `full_body/`).
 - **Data Validation & Typing**:
   - Leverage Pydantic models for incoming request bodies and query parameters.
   - Enforce type hints throughout all function definitions and return statements.
@@ -238,7 +255,39 @@ python exercise_scripts/full_body/push_ups.py
 python exercise_scripts/full_body/push_ups.py Video1.mp4
 ```
 
-### 7. Run Abs / Crunch Analyzer
+### 7. Run Jumping Jack Analyzer
+
+Launch the front-view jumping jack tracker (run from the project root):
+
+```bash
+python exercise_scripts/keep_fit/jumping_jack_exercise.py [source]
+```
+
+| Argument | Description | Required |
+|---|---|---|
+| `[source]` | Path to input video file or webcam index `0` / `1` (default: `0` for default webcam). Bare filenames are auto-resolved from `videos/keep_fit/test_videos/`. | ❌ Optional |
+
+**Examples:**
+```bash
+# Run on default webcam
+python exercise_scripts/keep_fit/jumping_jack_exercise.py
+
+# Live webcam (camera 0 or 1) — mirrored selfie view
+python exercise_scripts/keep_fit/jumping_jack_exercise.py 0
+python exercise_scripts/keep_fit/jumping_jack_exercise.py 1
+
+# Bare filename — auto-resolved from test_videos/
+python exercise_scripts/keep_fit/jumping_jack_exercise.py jumping_jack1.mp4
+```
+
+Live webcam notes:
+- Frames are mirrored for a natural selfie view; original orientation is kept for video files.
+- Annotated output is saved under `exercise_scripts/videos/keep_fit/processed_videos/` as `webcam_YYYYMMDD_HHMMSS_processed.mp4`.
+
+The annotated result video is saved automatically to:
+`exercise_scripts/videos/keep_fit/processed_videos/`
+
+### 8. Run Abs / Crunch Analyzer
 
 Analyze a side-view crunch from a video file or live webcam (run from the project root). Defaults to `abs3.mp4` when no input is given:
 
@@ -291,7 +340,8 @@ The progress and current status of system features are summarized below:
 - [x] **State-Machine Repetition Counter (Squats)**: Debounced threshold-driven counting of reps.
 - [x] **Custom Heel-Lift Metrics**: Calibration logic with depth-aware threshold mappings.
 - [x] **Crossover & View Alignment Checks**: Frontal view angle warning and toe location correction.
-- [x] **Exercise Script Organization**: Scripts restructured into `Abs/`, `muscle_building/`, `weight_loss/`, and `full_body/` categories under `exercise_scripts/`.
+- [x] **Exercise Script Organization**: Scripts restructured into `Abs/`, `keep_fit/`, `muscle_building/`, `weight_loss/`, and `full_body/` categories under `exercise_scripts/`.
+- [x] **Jumping Jack Analyzer**: Front-view Valid/Invalid counter using arm elevation, normalized spread, per-leg outward gates, high-ROM weak-side check, and absolute asymmetry (`CLOSED → OPEN → CLOSED`), with same-frame leg peaks, unilateral warn-only, webcam arm+foot attempt gate, EOF flush, position gate, HUD/`WHY:` combined Invalid messages, and video/webcam output under `keep_fit/`.
 - [x] **Bicep Curl Form Analyzer**: Static image analysis with elbow drift detection (forward/backward via z-depth), spine lean check, and annotated visual output.
 - [x] **Bicep Curl Dual-View Detection**: Automatic side vs. front view classification using shoulder-width ratio and MediaPipe z-depth (`detect_view`), with view-appropriate validation pipelines applied per detection.
 - [x] **Bicep Curl Front View Validation**: Elbow outward flare detection relative to shoulder width (`classify_front_elbow_flare`) and spine lean checks for both arms independently in front view.
@@ -338,10 +388,10 @@ Developers must strictly adhere to the following rules during modification and e
 4. **Database Connection Management**: Use the database dependency generator `get_db` to ensure that connections are automatically closed and cleaned up in routers.
 5. **Standardized Response Envelopes**: All custom handler responses must return JSONs matching the unified status keys (`status`, `code`, `message`, `errors`).
 6. **Elbow Drift Direction (Side View)**: In the bicep curl analyzer, determine forward/backward elbow drift using `determine_side_facing` and `classify_drift_direction_by_signed_ratio`. Do not use raw z-depth alone (`classify_drift_direction_by_z`) for elbow direction — it is less reliable across varying camera distances. Z-depth is still used as one of multiple signals in `detect_view`.
-7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`Abs/`, `muscle_building/`, `weight_loss/`, or `full_body/`). Do not place analyzer scripts in the project root.
+7. **Exercise Script Placement**: New exercise scripts must be placed under the appropriate category subdirectory inside `exercise_scripts/` (`Abs/`, `keep_fit/`, `muscle_building/`, `weight_loss/`, or `full_body/`). Do not place analyzer scripts in the project root.
 8. **View Detection Consistency**: In the bicep curl analyzer, always use `detect_view` to classify the camera angle before running form checks. Never hard-code a single view — side and front validations use different metrics and must not be mixed.
 9. **Stable View Locking in Video Mode**: When processing video files, always pass the raw `detect_view` output through `StableViewTracker` before dispatching to `check_front_view` / `check_side_view`. Never use the raw per-frame view directly — single misclassified frames will corrupt both drawing and rep-counting.
-10. **Video Output Directory**: Processed videos must be saved to the designated processed directory (e.g., `ABS_PROCESSED_VIDEOS`, `MUSCLE_BUILDING_PROCESSED_VIDEOS`, or `PUSH_UPS_PROCESSED_VIDEOS`). Do not save video outputs to image directories.
+10. **Video Output Directory**: Processed videos must be saved to the designated processed directory (e.g., `ABS_PROCESSED_VIDEOS`, `KEEP_FIT_PROCESSED_VIDEOS`, `MUSCLE_BUILDING_PROCESSED_VIDEOS`, or `PUSH_UPS_PROCESSED_VIDEOS`). Do not save video outputs to image directories.
 11. **Front-View Flare Measurement**: Always pass `FrontFormStabilizer` into `check_front_view` during video processing. Do not use the raw per-frame shoulder width or raw flare ratio directly for thresholding — they are too noisy on partial rotations and distance changes. Raw values are available in the result dict as `raw_shoulder_width` and `raw_flare_ratio` for debugging only.
 12. **Low-Confidence Frame Handling**: Never escalate a low-confidence frame (small shoulder width or landmark visibility < 0.65) to `LEVEL_ERROR` in the front-view flare check. Pass `low_confidence=True` to `classify_flare_level` so those frames are capped at `LEVEL_WARNING`.
 13. **Rep Validity Must Be Time-Based**: In `CurlRepCounter`, rep quality is decided by elapsed milliseconds, not frame counts. Always pass `timestamp_ms` to `counter.update()`. Do not count consecutive error frames — that logic is FPS-dependent and was removed.
@@ -359,3 +409,8 @@ Developers must strictly adhere to the following rules during modification and e
 25. **Abs Webcam Setup Gate**: On live webcam, do not draw the skeleton or run scoring until crunch setup is confirmed (knee in `50°–95°`, hip ≥ `SETUP_MIN_HIP_DEG`, lying side-on held for `SETUP_CONFIRM_SECONDS`). Soft-relock when the user leaves the lying pose for `WEBCAM_LEAVE_LYING_SECONDS`. Mirror live frames with `cv2.flip(frame, 1)`; keep original orientation for video files. Analyze live at `WEBCAM_PROCESS_FPS` (15) via `WebcamStream` / `open_webcam_robust`.
 26. **Abs Webcam Independent Scoring**: Webcam reps must be scored with `independent=True` (absolute ROM vs `WEBCAM_MIN_VALID_ROM_DEG`, no `TOO_SHALLOW`, no `target_rom` update). Do not let one webcam curl’s depth change the validity threshold of the next.
 27. **Abs Occlusion Must Not Count**: Never increment Valid or Invalid from occluded or physically implausible webcam valleys. Use `webcam_valley_counts` / `webcam_valley_discard_reason` and leave/EOF plausibility (`valley_quality_ok`, hip/ROM bounds, `angles_physically_plausible`) so junk dips and track-loss frames are discarded.
+28. **Keep-Fit Path Resolution**: In `jumping_jack_exercise.py`, use `__file__`-relative `KEEP_FIT_*` constants, `ensure_directories()`, `resolve_source()`, and `resolve_video_path()`. Do not hard-code absolute disk paths. Integer CLI args open webcam indices. Live defaults write timestamped `webcam_YYYYMMDD_HHMMSS_processed.mp4` under `KEEP_FIT_PROCESSED_VIDEOS`.
+29. **Keep-Fit Same-Frame Leg Peaks**: Snapshot `left_out` / `right_out` together when `spread` sets a new peak. Do not track independent lifetime maxima of each leg for asymmetry — that invents phantom Uneven feet during return and on live webcam.
+30. **Keep-Fit Uneven Feet**: Use absolute `LEG_ASYM_MAX` only for Uneven feet. Prefer **One leg not out** (per-leg floor + high-ROM weak side) as the primary one-foot-out rule. Do not reintroduce fragile mid-open relative bands that trade jack1 vs jack7.
+31. **Keep-Fit Attempt Gate**: Do not count Invalid from standing sway. Require arm+foot movement, or both arms at open height, before scoring an incomplete attempt.
+32. **Keep-Fit Position Gate**: Do not draw skeleton lines or run jack scoring until shoulders, wrists, hips, and ankles are visible above `VISIBILITY_THRESHOLD = 0.50`. Use `draw_position_gate_overlay` when the gate fails. Mirror live frames with `cv2.flip(frame, 1)`; keep original orientation for video files.
