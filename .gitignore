@@ -50,3 +50,14 @@ exercise_scripts/videos/keep_fit/test_videos/*
 !exercise_scripts/videos/keep_fit/test_videos/.gitkeep
 exercise_scripts/videos/keep_fit/processed_videos/*
 !exercise_scripts/videos/keep_fit/processed_videos/.gitkeep
+
+exercise_scripts/images/chest/test_images/*
+!exercise_scripts/images/chest/test_images/.gitkeep
+exercise_scripts/images/chest/processed_images/*
+!exercise_scripts/images/chest/processed_images/.gitkeep
+
+# Keep chest video folders; ignore all contents (videos also covered by *.mp4)
+exercise_scripts/videos/chest/test_videos/*
+!exercise_scripts/videos/chest/test_videos/.gitkeep
+exercise_scripts/videos/chest/processed_videos/*
+!exercise_scripts/videos/chest/processed_videos/.gitkeep
