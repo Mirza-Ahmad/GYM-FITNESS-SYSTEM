@@ -43,6 +43,7 @@ d:/TRU Motion Project/
 │   │   ├── bicep_curl.py              # Bicep curl form checker (side & front view, image + video)
 │   │   ├── bicep_curl_webcam.py       # Live webcam bicep curl form checker
 │   │   ├── dumbbell_front_raise.py    # Front raise counter — side + front view (video + webcam)
+│   │   ├── dumbbell_shoulder_press.py # Front-view shoulder press counter (video + webcam)
 │   │   └── good_morning.py            # Side-view good morning hinge counter (video + webcam)
 │   └── weight_loss/                   # Weight-loss exercise scripts
 │       ├── __init__.py
@@ -136,6 +137,13 @@ d:/TRU Motion Project/
 - **Front view (v1 bilateral)**: Both arms together. Scoring uses MediaPipe **world-3D** angles; image XY is used only for drawing/gates/form geometry that is explicitly defined in image space. Raise: `hip → shoulder → elbow`. Elbow: `shoulder → elbow → wrist`. Front-only smoothing is median-3 plus EMA 0.5 (`FRONT_MEDIAN_WINDOW = 3`, `FRONT_EMA_ALPHA = 0.5`) with a 35° jump cap. Height is Valid when `min(peak_L, peak_R) >= FRONT_RAISE_TOP` (**80°**). Over-raise is latched when `max(raise_L, raise_R) >= FRONT_OVER_RAISE` (**120°**) for the confirmation frames. Bent elbows are latched when either arm is below `FRONT_ELBOW_BENT_MAX` (**130°**) for `FRONT_ELBOW_BENT_CONFIRM_FRAMES` (**3**) while the minimum raise is at or above the 80° peak gate. Front wrist flare is a peak-gated image-XY condition using `FRONT_WRIST_FLARE_MAX = 0.70` for `FRONT_FLARE_CONFIRM_FRAMES = 2`. Uneven arms are evaluated from synchronized same-frame L/R raise-angle gaps using a rolling window of `TOP_CONFIRM_FRAMES`; a sustained rolling gap of `FRONT_UNEVEN_PEAK_GAP_MAX = 15°` flags **Uneven arms**. If **Arms flared** is latched, it has priority over Uneven arms. After view lock, `FRONT_POST_LOCK_DOWN_FRAMES = 2` arms-down observations allow the first raise to enter `UP` directly while still `UNARMED`. No torso scoring on front v1.
 - **Gates / UI / rendering**: Soft position gate uses the locked side for side view and both sides for front view. Full skeleton drawing requires the current frame's required landmarks to pass `VISIBILITY_THRESHOLD = 0.50`; currently occluded/unreliable landmarks do not produce a full skeleton. Angle values are rendered in fixed upper-right metric cards rather than on joints: side view shows **Raise Angle + Elbow Angle**; front view shows **Raise Angle (L), Elbow Angle (L), Raise Angle (R), Elbow Angle (R)**. The same proportional card renderer (`ui_card_scale` / `draw_angle_card`) and UI palette are used by webcam and video output. The top title identifies `FRONT RAISE - SIDE VIEW` or `FRONT RAISE - FRONT VIEW`. The bottom status bar shows Valid/Invalid counts, the live state, and the last-rep result/reason; completed Valid reasons use green result styling and Invalid reasons use red result styling. Skeleton colors are Blue for `UNARMED/DOWN`, Yellow for active warning/raising states, Green after confirmed good height, and Red for the short post-Invalid flash.
 - **Video / webcam processing**: Video analysis runs at `DEFAULT_PROCESS_FPS = 15` by frame skip while the output writer keeps the input FPS. Non-analyzed video frames use a render-only pose pass on the **current frame** so stale landmark coordinates are not reused; the most recent analyzed-frame skeleton color is retained between analysis frames to prevent color flicker. A short `VIDEO_STARTUP_DISPLAY_GRACE_FRAMES = 8` suppresses the initial alignment flash while view tracking establishes. Webcam input is mirrored through threaded `WebcamStream`, analyzed at `WEBCAM_PROCESS_FPS = 15`, and holds the last annotated HUD between analysis ticks.
+
+#### exercise_scripts/muscle_building/dumbbell_shoulder_press.py
+- **Front-View Dumbbell Shoulder Press Counter**: Video files or live webcam (`0` / `1`) with MediaPipe Pose Landmarker. Primary scoring uses 2D image landmarks; 3D world landmarks are used only for elbow-forward depth. Bilateral press required; position gate holds skeleton until both arms’ shoulder/elbow/wrist/hip landmarks are visible. Webcam uses mirrored selfie view via `WebcamStream` at `WEBCAM_PROCESS_FPS` (30).
+- **Faults scored**: `Partial press`, `Partial lowering`, `Uneven arms` (peak shoulder gap, mid-press confirm, and score-time confirm-peak), `Excessive elbow flare`, `Elbow Forward`. One-arm work shows `Please move both arms` (non-counting rejection).
+- **Webcam form rules (video thresholds unchanged)**: Soft abs flare **0.75** (3-in-8); asymmetric lateral hi **>= 0.68** and L/R gap **>= 0.06** (3-in-8); wide-hold flare **0.77 x 10**; chicken-wing disabled. Elbow Forward skips excursion and asymmetric start/end; bottom abs **0.60** in start-band shoulders 55–100; mid-press bilateral abs **0.62**. Uneven also runs in DOWN after movement starts and latches from confirm-peak (**7** frames). Press start requires both arms (AND). One-arm is non-counting (`Please move both arms`, red landmarks; Valid/Invalid unchanged). Elbow Forward and Excessive elbow flare are never combined at score (abs / wide-hold / asymmetric flare wins over forward). Pending form evidence is cleared on every score so prior Forward/flare cannot poison the next rep.
+- **Paths / UI**: Bare names resolve from `videos/muscle_building/test_videos/`; outputs `{stem}_processed.mp4` or timestamped `webcam_…_processed.mp4`. Title, angle panel, and bottom Valid/Invalid / last-rep bar; skeleton blue (ready) / yellow (pressing) / green (top) / red (fault or invalid).
+
 #### exercise_scripts/weight_loss/squat_analyzer.py
 - **Math Helpers**: Joint angles (`angle_at_vertex`), vertical deviations (`angle_from_vertical_3d`), heel elevation ratios (`heel_rise_signal`, `heel_flatness_signal`).
 - **Heuristic Calibration**: Depth-aware heel-drop threshold (`heel_drop_threshold_for_knee`) so ankle dorsiflexion is not misflagged as a heel lift.
@@ -457,6 +465,44 @@ Live webcam notes:
 The annotated result video is saved automatically to:
 `exercise_scripts/videos/muscle_building/processed_videos/`
 
+### 13. Run Dumbbell Shoulder Press Analyzer
+
+Launch the front-view dumbbell shoulder press counter for a video file or live webcam (run from the project root):
+
+```bash
+python exercise_scripts/muscle_building/dumbbell_shoulder_press.py <video|0|1> [output_path]
+```
+
+| Argument | Description | Required |
+|---|---|---|
+| `<video\|0\|1>` | Path to input video file, bare filename under `videos/muscle_building/test_videos/`, or webcam index `0` / `1`. | ✅ Yes |
+| `[output_path]` | Path or directory for the annotated output video. Defaults to `{stem}_processed.mp4` (video) or timestamped `webcam_…_processed.mp4` (live). | ❌ Optional |
+| `--debug-latch` | Print the frame where each form fault latches and each rep result (diagnostics). | ❌ Optional |
+
+**Examples:**
+```bash
+# Bare filename — auto-resolved from test_videos/
+python exercise_scripts/muscle_building/dumbbell_shoulder_press.py dumbbellshoulderpress2.mp4
+
+# Explicit path
+python exercise_scripts/muscle_building/dumbbell_shoulder_press.py path/to/press.mp4
+
+# Live webcam (camera 0 or 1) — mirrored selfie view, analyzed at 30 FPS
+python exercise_scripts/muscle_building/dumbbell_shoulder_press.py 0
+python exercise_scripts/muscle_building/dumbbell_shoulder_press.py 1
+
+# Diagnostics
+python exercise_scripts/muscle_building/dumbbell_shoulder_press.py 1 --debug-latch
+```
+
+Live webcam notes:
+- Frames are mirrored for a natural selfie view; capture uses `open_webcam_robust` + threaded `WebcamStream`.
+- MediaPipe / scoring run at **30 FPS** (`WEBCAM_PROCESS_FPS`).
+- Annotated output is saved under `exercise_scripts/videos/muscle_building/processed_videos/` as `webcam_YYYYMMDD_HHMMSS_processed.mp4`.
+
+The annotated result video is saved automatically to:
+`exercise_scripts/videos/muscle_building/processed_videos/`
+
 ---
 
 ## (6) Implementation Status
@@ -504,6 +550,7 @@ The progress and current status of system features are summarized below:
 - [ ] **Good Morning Torso-Too-Forward Invalid**: Hip-back / forward-lean form Invalid for good mornings. *(Pending)*
 - [x] **Dumbbell Front Raise Analyzer (Video)**: Dual-view `detect_view` + `StableViewTracker` with independent side/front attempt state and scorers; confirmed view switches commit only at `UNARMED` / `DOWN` boundaries. Side view uses `UNARMED → DOWN → UP → DOWN`, latched per-rep height/fault metrics, soft position gating, current-frame visibility checks, current-frame render-only inference on skipped video frames, and synchronized UI color reuse across skipped frames. Analysis uses `DEFAULT_PROCESS_FPS = 15`; output stays at input FPS. Paths under `images/muscle_building/` and `videos/muscle_building/`; output to `MUSCLE_BUILDING_PROCESSED_VIDEOS`.
 - [x] **Dumbbell Front Raise Webcam / Live Mode**: Threaded `WebcamStream` with mirrored selfie view, 15 FPS analysis throttle, wall-clock MediaPipe timestamps, independent side/front scoring paths, safe-boundary view switching, fixed upper-right angle cards, bottom last-rep reason styling, and live HUD hold between analysis ticks. Timestamped processed output under `MUSCLE_BUILDING_PROCESSED_VIDEOS`.
+- [x] **Dumbbell Shoulder Press (front view)**: Video + webcam bilateral press counter with webcam soft/asymmetric flare, Forward/Flare exclusivity, uneven confirm-peak, and non-counting one-arm rejection as implemented in `dumbbell_shoulder_press.py`.
 
 ---
 
