@@ -1,0 +1,422 @@
+[
+  {
+    "name": "Body-weight Squats",
+    "target_goal": "Weight loss",
+    "primary_body_parts": ["Quads", "Glutes", "Hamstrings"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Easy",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Squat",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Bicep Curls",
+    "target_goal": "Muscle building",
+    "primary_body_parts": ["Biceps"],
+    "secondary_body_parts": ["Forearms"],
+    "difficulty": "Easy",
+    "equipment_needed": "Dumbbells or Barbell",
+    "movement_pattern": "Pull / Isolation",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Push-ups",
+    "target_goal": "Full body",
+    "primary_body_parts": ["Chest", "Shoulders", "Triceps"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Moderate",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Horizontal Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Glute Bridges (Kegel)",
+    "target_goal": "Glutes / pelvic floor",
+    "primary_body_parts": ["Glutes", "Hamstrings", "Pelvic Floor"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Easy",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Hip Hinge",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "Stationary Lunges",
+    "target_goal": "Lower body / legs",
+    "primary_body_parts": ["Quads", "Glutes", "Hamstrings"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Moderate",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Lunge / Unilateral",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Crunches (Abs)",
+    "target_goal": "Abs / core",
+    "primary_body_parts": ["Abdominals"],
+    "secondary_body_parts": ["Obliques"],
+    "difficulty": "Easy",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Core Flexion",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "Jumping Jacks",
+    "target_goal": "Keep fit / cardio",
+    "primary_body_parts": ["Legs", "Shoulders", "Calves"],
+    "secondary_body_parts": ["Arms", "Core"],
+    "difficulty": "Easy",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Full Body Cardio",
+    "impact_level": "Moderate Impact"
+  },
+  {
+    "name": "Bench Dips",
+    "target_goal": "Chest / triceps",
+    "primary_body_parts": ["Chest", "Triceps", "Front Shoulders"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Bench or Chair",
+    "movement_pattern": "Vertical Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Dumbbell Shoulder Press",
+    "target_goal": "Muscle building",
+    "primary_body_parts": ["Front Deltoids", "Side Deltoids"],
+    "secondary_body_parts": ["Triceps", "Upper Chest"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Dumbbells",
+    "movement_pattern": "Vertical Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Incline Dumbbell Press",
+    "target_goal": "Hypertrophy",
+    "primary_body_parts": ["Upper Chest"],
+    "secondary_body_parts": ["Front Deltoids", "Triceps"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Dumbbells, Incline Bench",
+    "movement_pattern": "Incline Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Barbell Bench Press",
+    "target_goal": "Maximum Strength",
+    "primary_body_parts": ["Chest"],
+    "secondary_body_parts": ["Triceps", "Front Deltoids"],
+    "difficulty": "Hard",
+    "equipment_needed": "Barbell, Bench, Weight Plates",
+    "movement_pattern": "Horizontal Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Pike Push-ups",
+    "target_goal": "Strength / Bodyweight",
+    "primary_body_parts": ["Shoulders"],
+    "secondary_body_parts": ["Upper Chest", "Triceps"],
+    "difficulty": "Hard",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Vertical Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Dumbbell Single-Arm Row",
+    "target_goal": "Back Strength",
+    "primary_body_parts": ["Lats", "Rhomboids"],
+    "secondary_body_parts": ["Biceps", "Rear Deltoids"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Dumbbell, Flat Bench",
+    "movement_pattern": "Horizontal Pull",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Lat Pulldown",
+    "target_goal": "Hypertrophy",
+    "primary_body_parts": ["Lats", "Upper Back"],
+    "secondary_body_parts": ["Biceps"],
+    "difficulty": "Easy",
+    "equipment_needed": "Cable Lat Pulldown Machine",
+    "movement_pattern": "Vertical Pull",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Pull-ups / Chin-ups",
+    "target_goal": "Bodyweight Strength",
+    "primary_body_parts": ["Lats", "Upper Back"],
+    "secondary_body_parts": ["Biceps", "Core"],
+    "difficulty": "Very Hard",
+    "equipment_needed": "Pull-up Bar",
+    "movement_pattern": "Vertical Pull",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Face Pulls",
+    "target_goal": "Shoulder Health / Posture",
+    "primary_body_parts": ["Rear Deltoids", "Rotator Cuff"],
+    "secondary_body_parts": ["Upper Back"],
+    "difficulty": "Easy",
+    "equipment_needed": "Cable Machine with Rope Attachment",
+    "movement_pattern": "Rear Pull / External Rotation",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Triceps Rope Pushdown",
+    "target_goal": "Arm Isolation",
+    "primary_body_parts": ["Triceps"],
+    "secondary_body_parts": [],
+    "difficulty": "Easy",
+    "equipment_needed": "Cable Machine with Rope Attachment",
+    "movement_pattern": "Push / Isolation",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Inverted Rows",
+    "target_goal": "Upper Body Pull",
+    "primary_body_parts": ["Rhomboids", "Lats"],
+    "secondary_body_parts": ["Rear Deltoids", "Biceps"],
+    "difficulty": "Moderate",
+    "equipment_needed": "TRX Straps or Smith Machine Bar",
+    "movement_pattern": "Horizontal Pull",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Goblet Squat",
+    "target_goal": "Leg Strength / Form",
+    "primary_body_parts": ["Quads", "Glutes"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Dumbbell or Kettlebell",
+    "movement_pattern": "Squat",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Bulgarian Split Squat",
+    "target_goal": "Unilateral Strength",
+    "primary_body_parts": ["Quads", "Glutes"],
+    "secondary_body_parts": ["Hamstrings"],
+    "difficulty": "Hard",
+    "equipment_needed": "Dumbbells, Bench",
+    "movement_pattern": "Single-Leg Squat",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Leg Press",
+    "target_goal": "Hypertrophy",
+    "primary_body_parts": ["Quads", "Glutes"],
+    "secondary_body_parts": ["Calves"],
+    "difficulty": "Easy",
+    "equipment_needed": "Leg Press Machine",
+    "movement_pattern": "Machine Push",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Romanian Deadlift (RDL)",
+    "target_goal": "Posterior Strength",
+    "primary_body_parts": ["Hamstrings", "Glutes"],
+    "secondary_body_parts": ["Lower Back"],
+    "difficulty": "Hard",
+    "equipment_needed": "Barbell or Dumbbells",
+    "movement_pattern": "Hip Hinge",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Kettlebell Swings",
+    "target_goal": "Power / Cardio",
+    "primary_body_parts": ["Hamstrings", "Glutes"],
+    "secondary_body_parts": ["Core", "Shoulders"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Kettlebell",
+    "movement_pattern": "Explosive Hip Hinge",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Pistol Squats",
+    "target_goal": "Advanced Mobility & Strength",
+    "primary_body_parts": ["Quads", "Glutes"],
+    "secondary_body_parts": ["Ankle Flexors", "Core"],
+    "difficulty": "Very Hard",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Single-Leg Squat",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Lying Leg Curls",
+    "target_goal": "Hamstring Isolation",
+    "primary_body_parts": ["Hamstrings"],
+    "secondary_body_parts": [],
+    "difficulty": "Easy",
+    "equipment_needed": "Leg Curl Machine",
+    "movement_pattern": "Joint Isolation",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Standing Calf Raises",
+    "target_goal": "Lower Leg Strength",
+    "primary_body_parts": ["Gastrocnemius", "Soleus"],
+    "secondary_body_parts": [],
+    "difficulty": "Easy",
+    "equipment_needed": "Dumbbell or Calf Machine",
+    "movement_pattern": "Ankle Extension",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Forearm Plank",
+    "target_goal": "Core Endurance",
+    "primary_body_parts": ["Rectus Abdominis", "Obliques"],
+    "secondary_body_parts": ["Shoulders"],
+    "difficulty": "Easy",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Isometric Hold",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "Russian Twists",
+    "target_goal": "Rotational Strength",
+    "primary_body_parts": ["Obliques", "Abs"],
+    "secondary_body_parts": ["Hip Flexors"],
+    "difficulty": "Easy",
+    "equipment_needed": "Mat (Optional Weight Plate / Dumbbell)",
+    "movement_pattern": "Core Rotation",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Hanging Leg Raises",
+    "target_goal": "Lower Ab Strength",
+    "primary_body_parts": ["Lower Abs", "Hip Flexors"],
+    "secondary_body_parts": ["Grip Strength"],
+    "difficulty": "Hard",
+    "equipment_needed": "Pull-up Bar",
+    "movement_pattern": "Dynamic Core Flexion",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Ab Wheel Rollouts",
+    "target_goal": "Core Stability",
+    "primary_body_parts": ["Abs"],
+    "secondary_body_parts": ["Lats", "Lower Back"],
+    "difficulty": "Very Hard",
+    "equipment_needed": "Ab Wheel Roller",
+    "movement_pattern": "Anti-Extension",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Bird-Dog",
+    "target_goal": "Lumbar Stability / Posture",
+    "primary_body_parts": ["Lower Back", "Glutes"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Very Easy",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Anti-Rotation",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "Side Plank",
+    "target_goal": "Lateral Core Strength",
+    "primary_body_parts": ["Obliques", "Glute Medius"],
+    "secondary_body_parts": ["Shoulders"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Lateral Isometric Hold",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "Burpees",
+    "target_goal": "High-Intensity Fat Burn",
+    "primary_body_parts": ["Chest", "Legs", "Core"],
+    "secondary_body_parts": ["Shoulders"],
+    "difficulty": "Hard",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Multi-Stage Dynamic",
+    "impact_level": "High Impact"
+  },
+  {
+    "name": "Mountain Climbers",
+    "target_goal": "Cardio / Ab Stamina",
+    "primary_body_parts": ["Core", "Shoulders"],
+    "secondary_body_parts": ["Hip Flexors"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Dynamic Floor Sprint",
+    "impact_level": "Moderate Impact"
+  },
+  {
+    "name": "Single-Arm Dumbbell Snatch",
+    "target_goal": "Full Body Explosiveness",
+    "primary_body_parts": ["Shoulders", "Glutes", "Hamstrings"],
+    "secondary_body_parts": ["Core"],
+    "difficulty": "Very Hard",
+    "equipment_needed": "Dumbbell",
+    "movement_pattern": "Ground-to-Overhead Power",
+    "impact_level": "Moderate Impact"
+  },
+  {
+    "name": " ",
+    "target_goal": "Anaerobic Conditioning",
+    "primary_body_parts": ["Shoulders", "Arms", "Core"],
+    "secondary_body_parts": ["Back"],
+    "difficulty": "Hard",
+    "equipment_needed": "Heavy Battle Ropes",
+    "movement_pattern": "Continuous Wave Conditioning",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "Skater Hops",
+    "target_goal": "Lateral Agility / Cardio",
+    "primary_body_parts": ["Glutes", "Calves"],
+    "secondary_body_parts": ["Ankle Stabilizers"],
+    "difficulty": "Moderate",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Plyometric Lateral Jump",
+    "impact_level": "Moderate Impact"
+  },
+  {
+    "name": "High Knees",
+    "target_goal": "Warm-up / Cardio",
+    "primary_body_parts": ["Calves", "Hip Flexors"],
+    "secondary_body_parts": ["Quads"],
+    "difficulty": "Easy",
+    "equipment_needed": "None (Bodyweight)",
+    "movement_pattern": "Dynamic Sprint Drill",
+    "impact_level": "Moderate Impact"
+  },
+  {
+    "name": "Cat-Cow Stretch",
+    "target_goal": "Spinal Mobility",
+    "primary_body_parts": ["Spine", "Upper Back"],
+    "secondary_body_parts": ["Neck"],
+    "difficulty": "Very Easy",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Spinal Articulation",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "World's Greatest Stretch",
+    "target_goal": "Dynamic Full-Body Mobility",
+    "primary_body_parts": ["Thoracic Spine", "Hips"],
+    "secondary_body_parts": ["Hamstrings", "Groin"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Multi-Planar Mobility",
+    "impact_level": "Low Impact"
+  },
+  {
+    "name": "90/90 Hip Switches",
+    "target_goal": "Hip Mobility",
+    "primary_body_parts": ["Hip Rotators"],
+    "secondary_body_parts": ["Glutes"],
+    "difficulty": "Moderate",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Joint Articulation",
+    "impact_level": "Zero Impact"
+  },
+  {
+    "name": "Child’s Pose to Cobra",
+    "target_goal": "Flexibility / Decompression",
+    "primary_body_parts": ["Lower Back", "Lats"],
+    "secondary_body_parts": ["Abdominals"],
+    "difficulty": "Very Easy",
+    "equipment_needed": "Mat",
+    "movement_pattern": "Dynamic Stretch",
+    "impact_level": "Zero Impact"
+  }
+]

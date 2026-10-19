@@ -3,7 +3,7 @@ Welcome to the **TRU Motion Project** documentation. This document provides an o
 ## (1) Project Context
 The **TRU Motion Project** is a fitness tracking and posture analysis ecosystem designed to help users log their health metrics and receive real-time, high-precision form feedback on physical exercises.
 The project is organized into two primary components:
-1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, and profile information.
+1. **`FitnessApp`**: A backend server built with FastAPI that manages user registration, authentication, database persistence, profile information, and authenticated AI workout plan generation.
 2. **`exercise_scripts/`**: Computer vision exercise analyzers built with **MediaPipe Pose Landmarker** and **OpenCV**, organized by category (`Abs/`, `chest/`, `full_body/`, `keep_fit/`, `muscle_building/`, `weight_loss/`). Each analyzer tracks and scores form from images, video files, and/or a live webcam as documented under Module Breakdown and Commands.
 ---
 ## (2) Project Architecture
@@ -43,6 +43,7 @@ d:/TRU Motion Project/
 │   │   ├── bicep_curl.py              # Bicep curl form checker (side & front view, image + video)
 │   │   ├── bicep_curl_webcam.py       # Live webcam bicep curl form checker
 │   │   ├── dumbbell_front_raise.py    # Front raise counter — side + front view (video + webcam)
+│   │   ├── dumbbell_one_arm_row.py    # Side-view one-arm row counter (video first)
 │   │   ├── dumbbell_shoulder_press.py # Front-view shoulder press counter (video + webcam)
 │   │   └── good_morning.py            # Side-view good morning hinge counter (video + webcam)
 │   └── weight_loss/                   # Weight-loss exercise scripts
@@ -52,26 +53,27 @@ d:/TRU Motion Project/
 └── FitnessApp/                        # FastAPI Backend
     ├── main.py                        # Application entry point, configures exception handlers & routes
     ├── config.py                      # Settings management using Pydantic Settings (loads from .env)
-    ├── .env                           # Environment variables for database, mail, secret keys
+    ├── .env                           # Environment variables for database, mail, secret keys, GROQ_API_KEY, EXERCISE_DB_PATH
     ├── requirements.txt               # Python dependencies
     ├── TruMotion.db                   # SQLite database file
+    ├── exercises_details.json         # Exercise catalog used for AI workout plan generation
     ├── auth/
     │   ├── dependencies.py            # Auth dependency injection (current user resolution)
     │   ├── jwt_handler.py             # JWT token creation and decoding
     │   └── password.py                # Password hashing and verification utilities
     ├── models/
     │   ├── database.py                # SQLAlchemy setup and session dependency (get_db)
-    │   ├── users.py                   # User SQLAlchemy model and enums (Gender, Goals, Focus, Units)
-    │   └── schemas.py                 # Pydantic schemas (UserRegister, UserLogin, Token, UserResponse)
+    │   ├── users.py                   # User SQLAlchemy model and enums (gender, physique, goal, timeline, body focus, equipment, injury, height/weight units)
+    │   └── schemas.py                 # Pydantic schemas (UserRegister, UserLogin, Token, UserResponse, WorkoutRequest, display helpers)
     ├── routes/
     │   ├── auth_routes.py             # Authentication routes (/api/auth/register, /api/auth/login)
-    │   └── user_routes.py             # User profile and dashboard routes (/api/users/me, /api/users/dashboard)
+    │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan)
     ├── handlers/
-    │   └── auth_handlers.py           # Route logic handlers for registration and login
+    │   └── auth_handlers.py           # Route logic handlers for registration, login, and generate-plan
     ├── services/
-    │   └── user_service.py            # Password hashing, JWT token handling, database operations
+    │   └── user_service.py            # Password hashing, JWT, database ops, profile upsert, and Groq recommendation service
     ├── utils/
-    │   ├── file_handler.py            # Handles saving uploaded files (profile images) safely
+    │   ├── file_handler.py            # Profile image uploads and exercise JSON database loader
     │   └── email_sender.py            # Configures fastapi-mail for background onboarding emails
     ├── middleware/
     │   └── cors_middleware.py         # Configures cross-origin resource sharing
@@ -81,13 +83,15 @@ d:/TRU Motion Project/
 ```
 ---
 ### Module Breakdown
-
 #### FitnessApp
 - **`main.py`**: Mounts static directories (e.g. uploads), handles CORS setup, binds the SQLAlchemy database engine to generate tables, and hooks up validation, database, and generic error handlers.
 - **`auth/dependencies.py`**: Resolves the currently authenticated user from the JWT token for use as a FastAPI dependency.
 - **`auth/jwt_handler.py`**: Handles creation and decoding of JWT access tokens.
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
-
+- **Registration**: Accepts email and password only; welcome email is still sent in the background. Profile image upload is handled on generate-plan (not register).
+- **`POST /api/v1/generate-plan`**: JWT-protected multipart endpoint for AI workout plans. Height/weight units (`cm`/`in`, `kg`/`lbs`) convert to cm/kg for BMI and Groq; single `injury` field; returns a JSON array of `{day, focus, exercises}`.
+- **`/api/users/me` and `/api/users/dashboard`**: Return height/weight in the user’s preferred units via display helpers (canonical storage remains cm/kg).
+- **Swagger UI**: Available at `http://127.0.0.1:8000/docs` when the backend is running.
 #### exercise_scripts/Abs/abs.py
 - **Side-View Crunch Counter**: Processes side-on video files or live webcam (camera index `0` or `1`) with MediaPipe Pose Landmarker. Uses hip angle (`shoulder → hip → knee`) for crunch ROM and knee angle (`hip → knee → ankle`) for tucked/straight gating.
 - **Paths**: `__file__`-relative `ABS_*` dirs under `images/abs/` and `videos/abs/`; `ensure_directories()` creates `test_*` / `processed_*` on startup. Bare video names resolve from `videos/abs/test_videos/`.
@@ -144,6 +148,18 @@ d:/TRU Motion Project/
 - **Webcam form rules (video thresholds unchanged)**: Soft abs flare **0.75** (3-in-8); asymmetric lateral hi **>= 0.68** and L/R gap **>= 0.06** (3-in-8); wide-hold flare **0.77 x 10**; chicken-wing disabled. Elbow Forward skips excursion and asymmetric start/end; bottom abs **0.60** in start-band shoulders 55–100; mid-press bilateral abs **0.62**. Uneven also runs in DOWN after movement starts and latches from confirm-peak (**7** frames). Press start requires both arms (AND). One-arm is non-counting (`Please move both arms`, red landmarks; Valid/Invalid unchanged). Elbow Forward and Excessive elbow flare are never combined at score (abs / wide-hold / asymmetric flare wins over forward). Pending form evidence is cleared on every score so prior Forward/flare cannot poison the next rep.
 - **Paths / UI**: Bare names resolve from `videos/muscle_building/test_videos/`; outputs `{stem}_processed.mp4` or timestamped `webcam_…_processed.mp4`. Title, angle panel, and bottom Valid/Invalid / last-rep bar; skeleton blue (ready) / yellow (pressing) / green (top) / red (fault or invalid).
 
+#### exercise_scripts/muscle_building/dumbbell_one_arm_row.py
+- **Side-View Dumbbell One-Arm Row Counter (video first)**: MediaPipe Pose Landmarker (`VIDEO` mode). State machine `UNARMED → DOWN → UP → DOWN` with scoring on return to hang. Primary metric: elbow angle (`shoulder → elbow → wrist`). Setup gate: torso pitch vs horizontal (`atan2(|dy|, |dx|)` on shoulder–hip) must stay in `0°–45°` for `SETUP_CONFIRM_FRAMES = 6` (“Hinge forward” otherwise; no Valid/Invalid until hinged).
+- **First-rep arming**: Hang samples are remembered during hinge-setup settle (`POST_SETUP_HANG_FRAMES = 2`), not only after `setup_ready`. Leave-hang (or mid-pull catch-up once setup confirms) while `UNARMED` can enter `UP` so the first pull is not lost as `GET READY` (arming never scores alone).
+- **Valid / Invalid**: Real attempt ROM ≥ `MIN_ELBOW_RANGE = 30°`. Valid when depth latches (`elbow ≤ ELBOW_DEPTH = 95°` for `DEPTH_CONFIRM_FRAMES = 2`), hang recovers (`max_elbow ≥ 150°`), and UP-only torso pitch range `< PITCH_SWING_MAX = 22°`. Invalids: `Insufficient depth`, `Fully extend your arm`, `Keep your torso still`, `Elbow too high at the top`, `Stay hinged` (combine with ` + `). Tiny ROM is discarded.
+- **Mid-rep hinge loss**: During `UP`, smoothed torso pitch `> TORSO_PITCH_MAX = 45°` for `HINGE_LOST_CONFIRM_FRAMES = 2` → `Stay hinged` (gated by `HINGE_COUNTS_AS_FAULT`). Distinct from the setup hinge gate and from `Keep your torso still` (pitch range). Logged as `pitch_max` / `hinge_lost` in `[rep]` lines.
+- **Elbow too high**: Signed angle of the upper arm (shoulder→elbow) above the back line (shoulder→hip), median of 3, visibility-gated, tracked in `UP` only. `≥ ELBOW_OVERPULL_MAX_DEG = 25°` for `OVERPULL_CONFIRM_FRAMES = 2` → `Elbow too high at the top` (gated by `OVERPULL_COUNTS_AS_FAULT`). 25° sits in the measured gap (valid 13–17° vs high 28–49°). Logged as `overpull_max_deg` in `[rep]` lines.
+- **Lowering speed**: During `UP`, time the elbow opening from `95°` to `155°` on a separate raw elbow angle (median of 3 only, no jump cap / EMA) using real `timestamp_ms` and interpolated crossings. `lowering_ms < LOWERING_TIME_MIN_MS = 300` → `Lower the weight slowly` (gated by `LOWERING_COUNTS_AS_FAULT`). Tracking loss or frame gaps > 2.5 analysis intervals discard the measurement. Logged as `lowering_ms` in `[rep]` lines.
+- **Pull speed**: Separate check from lowering. Time the elbow closing from `155°` to `95°` on the same raw median-3 timing angle (`update_pull` in `UNARMED`/`DOWN`/`UP` so the leave-hang crossing is not missed; mid-pull seed without a 155° crossing leaves `pull_ms` unset). `pull_ms < PULL_TIME_MIN_MS = 300` → `Pull the weight slowly` (gated by `PULL_COUNTS_AS_FAULT`). Logged as `pull_ms` / `jerked` in `[rep]` lines.
+- **Rounded back (silhouette)**: Raw MediaPipe segmentation mask; working-arm corridor cutout (mid upper-arm→elbow→wrist) so the rowing arm does not inflate the posterior edge; absolute `curve_score = max_dev(edge → shoulder–hip) / torso_len` with EMA (`CURVE_SCORE_EMA_ALPHA = 0.25`). Knee is used only for posterior side-sign (not drawn). Unknown / bad edge → `None` (fail-open; never treated as flat or rounded). Tracked during `UP`; logged as `curve_max` / `rounded_back` in `[rep]` lines. Scoring stays off (`CURVE_SCORING_ENABLED = False`, `CURVE_SCORE_THRESHOLD = None`) until labeled flat-vs-rounded row clips show a clear separation; when enabled, confirmed EMA ≥ threshold for `CURVE_CONFIRM_FRAMES = 3` → `Rounded back -- keep your chest up and spine flat` (gated by `ROUNDED_COUNTS_AS_FAULT`).
+- **Smoothing / side lock**: Angle-level jump-cap → rolling median (3) → EMA on elbow and torso pitch. `StableSideLocker` locks the working arm; no mid-`UP` side switch.
+- **Paths / UI**: Bare names resolve from `videos/muscle_building/test_videos/`; analysis at `DEFAULT_PROCESS_FPS = 15` (frame skip); writer keeps input FPS; output `{stem}_processed.mp4`. Title pill, Elbow + Torso Pitch cards, bottom Valid/Invalid bar; skeleton draws shoulder/elbow/wrist/hip only (no knee/ankle); colors blue / yellow / green / red.
+
 #### exercise_scripts/weight_loss/squat_analyzer.py
 - **Math Helpers**: Joint angles (`angle_at_vertex`), vertical deviations (`angle_from_vertical_3d`), heel elevation ratios (`heel_rise_signal`, `heel_flatness_signal`).
 - **Heuristic Calibration**: Depth-aware heel-drop threshold (`heel_drop_threshold_for_knee`) so ankle dorsiflexion is not misflagged as a heel lift.
@@ -199,6 +215,10 @@ Navigate to the `FitnessApp` directory and launch the development server using U
 cd FitnessApp
 uvicorn main:app --reload
 ```
+
+OpenAPI / Swagger UI: `http://127.0.0.1:8000/docs`
+
+Ensure `.env` includes `GROQ_API_KEY` (required for `POST /api/v1/generate-plan`).
 
 ### 3. Run Bicep Curl Analyzer — Image Mode
 
@@ -503,6 +523,38 @@ Live webcam notes:
 The annotated result video is saved automatically to:
 `exercise_scripts/videos/muscle_building/processed_videos/`
 
+### 14. Run Dumbbell One-Arm Row Analyzer
+
+Launch the side-view one-arm row counter for a **video file** (run from the project root):
+
+```bash
+python exercise_scripts/muscle_building/dumbbell_one_arm_row.py <video> [output_path] [process_fps]
+```
+
+| Argument | Description | Required |
+|---|---|---|
+| `<video>` | Path to input video file, or bare filename under `videos/muscle_building/test_videos/`. | ✅ Yes |
+| `[output_path]` | Path or directory for the annotated output video. Defaults to `{stem}_processed.mp4`. | ❌ Optional |
+| `[process_fps]` | Video analysis FPS (default: `15`). | ❌ Optional |
+
+**Examples:**
+```bash
+# Bare filename — auto-resolved from test_videos/
+python exercise_scripts/muscle_building/dumbbell_one_arm_row.py onarow1.mp4
+
+# Explicit path and process FPS
+python exercise_scripts/muscle_building/dumbbell_one_arm_row.py onarow1.mp4 output.mp4 15
+```
+
+Notes:
+- **Side view only** with the working arm facing the camera. Hinge setup (`torso pitch 0°–45°`) must confirm before scoring.
+- Scores **Valid** when depth latches (`elbow ≤ 95°`), the arm returns to hang (`max elbow ≥ 150°`), and UP-only torso pitch range stays `< 22°`. Invalids: `Insufficient depth`, `Fully extend your arm`, `Keep your torso still` (joined with ` + `). ROM `< 30°` is discarded.
+- Video analysis runs at **15 FPS** (frame skip); the output writer keeps the input FPS.
+- Webcam support is not included in this video-first pass.
+
+The annotated result video is saved automatically to:
+`exercise_scripts/videos/muscle_building/processed_videos/`
+
 ---
 
 ## (6) Implementation Status
@@ -512,8 +564,12 @@ The progress and current status of system features are summarized below:
 - [x] **Database & ORM Integration**: SQLite database connection and user schema definitions.
 - [x] **User Registration & Hashed Login**: Pydantic input checking, password strength warnings, and JWT creation.
 - [x] **Auth Module Refactor**: JWT, password hashing, and dependency injection separated into a dedicated `auth/` package.
-- [x] **Profile Picture Storage**: Local file system upload and directory isolation.
+- [x] **Profile Picture Storage**: Local file system upload and directory isolation (profile image accepted on generate-plan, not registration).
 - [x] **Background Email System**: Automated welcome emails sent via background tasks.
+- [x] **Slim Registration**: Registration accepts email and password only; auth user responses expose `email`, `is_active`, and `created_at`.
+- [x] **Authenticated AI Generate-Plan Endpoint**: JWT-protected `POST /api/v1/generate-plan` returns a multi-day workout plan array via Groq and `exercises_details.json`.
+- [x] **Height/Weight Unit Conversion**: Accepts `cm`/`in` and `kg`/`lbs`, converts to cm/kg for BMI and LLM, and validates against canonical ranges.
+- [x] **Preferred-Unit Profile Display**: `/api/users/me` and `/api/users/dashboard` return height/weight in the user’s preferred units.
 - [x] **Skeleton Detection Engine**: High-fidelity MediaPipe vision pipeline setup.
 - [x] **State-Machine Repetition Counter (Squats)**: Debounced threshold-driven counting of reps.
 - [x] **Custom Heel-Lift Metrics**: Calibration logic with depth-aware threshold mappings.
@@ -551,6 +607,8 @@ The progress and current status of system features are summarized below:
 - [x] **Dumbbell Front Raise Analyzer (Video)**: Dual-view `detect_view` + `StableViewTracker` with independent side/front attempt state and scorers; confirmed view switches commit only at `UNARMED` / `DOWN` boundaries. Side view uses `UNARMED → DOWN → UP → DOWN`, latched per-rep height/fault metrics, soft position gating, current-frame visibility checks, current-frame render-only inference on skipped video frames, and synchronized UI color reuse across skipped frames. Analysis uses `DEFAULT_PROCESS_FPS = 15`; output stays at input FPS. Paths under `images/muscle_building/` and `videos/muscle_building/`; output to `MUSCLE_BUILDING_PROCESSED_VIDEOS`.
 - [x] **Dumbbell Front Raise Webcam / Live Mode**: Threaded `WebcamStream` with mirrored selfie view, 15 FPS analysis throttle, wall-clock MediaPipe timestamps, independent side/front scoring paths, safe-boundary view switching, fixed upper-right angle cards, bottom last-rep reason styling, and live HUD hold between analysis ticks. Timestamped processed output under `MUSCLE_BUILDING_PROCESSED_VIDEOS`.
 - [x] **Dumbbell Shoulder Press (front view)**: Video + webcam bilateral press counter with webcam soft/asymmetric flare, Forward/Flare exclusivity, uneven confirm-peak, and non-counting one-arm rejection as implemented in `dumbbell_shoulder_press.py`.
+- [x] **Dumbbell One-Arm Row Analyzer (Video)**: Side-view `UNARMED → DOWN → UP → DOWN` counter with hinge setup gate, post-setup first-rep hang arming (`POST_SETUP_HANG_FRAMES = 2`), elbow-depth / hang-extension / torso-rock scoring, angle-level median+EMA smoothing, working-arm side lock, hinge-only skeleton (no knee/ankle), and 15 FPS analysis (writer keeps input FPS). Paths under `images/muscle_building/` and `videos/muscle_building/`; output to `MUSCLE_BUILDING_PROCESSED_VIDEOS`. Webcam deferred.
+- [x] **Dumbbell One-Arm Row Rounded-Back (silhouette, gated)**: Absolute posterior-mask `curve_score` with working-arm cutout and fail-open on unknown; `curve_max` logged per rep. `CURVE_SCORING_ENABLED = False` / `CURVE_SCORE_THRESHOLD = None` until labeled flat-vs-rounded row clips separate.
 
 ---
 
@@ -602,3 +660,8 @@ Developers must strictly adhere to the following rules during modification and e
 41. **Front Raise Rep Initialization / First Rep**: Side and front use independent attempt state. Reps cycle **DOWN → UP → DOWN** and score on return to arms-down; EOF / quit while `UP` also scores the open attempt. Side can arm the first post-lock raise after `SIDE_POST_LOCK_DOWN_FRAMES = 2` arms-down observations; front can do the same after `FRONT_POST_LOCK_DOWN_FRAMES = 2`. These startup arming paths never score a rep by themselves. After a score, apply `POST_SCORE_COOLDOWN_FRAMES`; clear the previous last-rep HUD when a new `UP` begins.
 42. **Front Raise Scoring**: **Side** height uses the latched `peak_raise >= RAISE_TOP` (**78°**); under-top is **Insufficient height** only. Side Invalid faults are confirmed over-raise (`OVER_RAISE = 110°`), bent elbows (`ELBOW_BENT_MAX = 157°` for 2 frames), and the single resolved torso fault from `resolve_torso_fault`; far-arm alternating is warn-only. **Front** height uses `min(peak_L, peak_R) >= FRONT_RAISE_TOP` (**80°**), over-raise uses `max(raise_L, raise_R) >= FRONT_OVER_RAISE` (**120°**) with confirms, bent elbows use `FRONT_ELBOW_BENT_MAX = 130°` for 3 confirmed frames while the minimum raise is at peak-gate height, arms flare uses the peak-gated `FRONT_WRIST_FLARE_MAX = 0.70`, and uneven arms use synchronized same-frame L/R raise gaps with `TOP_CONFIRM_FRAMES` rolling-window confirmation at `FRONT_UNEVEN_PEAK_GAP_MAX = 15°`. Arms flared has priority over Uneven arms. Front v1 has no torso scoring. Never mix 2D and 3D scoring angles, and never call the side scorer from the front branch or the front scorer from the side branch.
 43. **Front Raise UI / Display Consistency**: Use the shared proportional `ui_card_scale` / `draw_angle_card` renderer for both webcam and video output. Keep angle information in fixed HUD cards rather than on joints: side shows Raise + Elbow angle; front shows all four L/R angle cards. The bottom status bar shows the last-rep reason in green for Valid and red for Invalid. Reuse the latest analyzed-frame skeleton color on skipped video frames so rendering does not flicker between analysis and display frames. Keep UI-only rendering changes separate from scoring/state logic.
+44. **One-Arm Row Path Resolution**: In `dumbbell_one_arm_row.py`, use `__file__`-relative `MUSCLE_BUILDING_*` constants, `ensure_directories()`, and `resolve_video_path()`. Do not hard-code absolute disk paths. Bare filenames resolve from `videos/muscle_building/test_videos/`. Video-first: no webcam path in this script.
+45. **One-Arm Row Scoring**: Side view only. Gate on torso pitch `0°–45°` before scoring. Cycle **DOWN → UP → DOWN** and score on return to hang (and EOF / quit while `UP`). Remember hang with `POST_SETUP_HANG_FRAMES = 2` even during hinge-setup settle; leave-hang (or mid-pull catch-up once `setup_ready`) while `UNARMED` can enter `UP` for the first pull (arming never scores alone). Discard ROM `< MIN_ELBOW_RANGE = 30°`. Valid when depth latches (`ELBOW_DEPTH = 95°` × `DEPTH_CONFIRM_FRAMES = 2`), hang recovers (`max_elbow ≥ 150°`), and UP-phase torso pitch range `< PITCH_SWING_MAX = 22°` (pitch min/max reset and seeded on DOWN→UP; do not accumulate pitch during DOWN). Invalid faults may include `Insufficient depth`, `Fully extend your arm`, `Keep your torso still`, `Elbow too high at the top` (upper-arm angle above the shoulder–hip line, median-3, `≥ ELBOW_OVERPULL_MAX_DEG = 25°` for 2 frames during `UP`), `Stay hinged` (smoothed torso pitch `> TORSO_PITCH_MAX = 45°` for `HINGE_LOST_CONFIRM_FRAMES = 2` during `UP`), `Pull the weight slowly` (155°→95° pull `< PULL_TIME_MIN_MS = 300` on the raw median-3 elbow angle; separate from lowering), and/or `Lower the weight slowly` (95°→155° lowering `< 300 ms` on the raw median-3 elbow angle with interpolated timestamps). Rounded-back silhouette (`curve_score` with working-arm cutout; fail-open on unknown) is logged as `curve_max` during `UP` but does not Invalid until `CURVE_SCORING_ENABLED` and a calibrated `CURVE_SCORE_THRESHOLD` (do not copy good-morning `0.3824` without row-specific separation). Draw skeleton for shoulder/elbow/wrist/hip only (no knee/ankle). Analyze video at `DEFAULT_PROCESS_FPS = 15`; writer keeps input FPS. Smooth elbow/pitch with jump-cap → median → EMA; do not import torso scorers from front raise or good morning.
+46. **Generate-Plan Auth**: `POST /api/v1/generate-plan` must require a Bearer JWT resolved via `get_current_user`. Do not expose plan generation as a public unauthenticated route.
+47. **Height/Weight Units**: Convert inbound height/weight to cm/kg before BMI calculation and Groq prompts. On `/api/users/me` and `/api/users/dashboard`, return height/weight in the user’s preferred units (`cm`/`in`, `kg`/`lbs`) so display values match `height_unit` / `weight_unit`.
+48. **Generate-Plan Enum Strings**: Use the exact enum string values defined in `FitnessApp/models/users.py` for generate-plan form fields (for example `equipment` must be `None (Bodyweight)`, not `None`).

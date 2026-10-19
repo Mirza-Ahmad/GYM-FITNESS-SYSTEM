@@ -1,134 +1,171 @@
 from fastapi import Depends, UploadFile, File, Form, BackgroundTasks, HTTPException, status
 from sqlalchemy.orm import Session
-from datetime import date
-from pydantic import ValidationError       
-from typing import Optional       
+from pydantic import ValidationError
+from typing import Optional
 from models.database import get_db
 from models.schemas import (
     UserRegisterSchema,
     UserLoginSchema,
     TokenSchema,
-    UserResponseSchema,
-    check_password_strength
+    AuthUserResponseSchema,
+    WorkoutRequest,
+    check_password_strength,
 )
 from models.users import (
-    GenderEnum,
-    GoalEnum,
-    FitnessLevelEnum,
-    FocusEnum,
+    User,
+    Gender,
+    CurrentPhysique,
+    PrimaryGoal,
+    TargetTimeline,
+    TargetBodyFocus,
+    EquipmentAccess,
+    InjuryFilter,
+    HeightUnit,
     WeightUnit,
-    HeightUnit
 )
-from services.user_service import UserService
+from services.user_service import UserService, RecommendationService
 from utils.file_handler import save_upload_file
 from utils.email_sender import send_welcome_email_background
-# Register Handler
+from auth.dependencies import get_current_user
+
+_recommendation_service = RecommendationService()
+
+
 async def register_handler(
-    background_tasks    : BackgroundTasks,
-    email               : str              = Form(...),
-    password            : str              = Form(...),
-    gender              : GenderEnum       = Form(...),
-    goal                : GoalEnum         = Form(...),
-    fitness_level       : FitnessLevelEnum = Form(...),
-    focus               : FocusEnum        = Form(...),
-    date_of_birth       : date             = Form(...),
-    current_weight      : float            = Form(...),
-    current_weight_unit : WeightUnit       = Form(WeightUnit.kg),
-    target_weight       : float            = Form(...),
-    target_weight_unit  : WeightUnit       = Form(WeightUnit.kg),
-    height              : float            = Form(...),
-    height_unit         : HeightUnit       = Form(HeightUnit.cm),
-    profile_image       : Optional[UploadFile] = File(None),
-    db                  : Session          = Depends(get_db),
-): 
-    # Step 1: Build schema + catch validation errors 
+    background_tasks: BackgroundTasks,
+    email: str = Form(...),
+    password: str = Form(...),
+    db: Session = Depends(get_db),
+):
     try:
         data = UserRegisterSchema(
-            email               = email,
-            password            = password,
-            gender              = gender,
-            goal                = goal,
-            fitness_level       = fitness_level,
-            focus               = focus,
-            date_of_birth       = date_of_birth,
-            current_weight      = current_weight,
-            current_weight_unit = current_weight_unit,
-            target_weight       = target_weight,
-            target_weight_unit  = target_weight_unit,
-            height              = height,
-            height_unit         = height_unit,
+            email=email,
+            password=password,
         )
-        # Step 2: Save profile image
-        if profile_image and profile_image.filename: 
-         image_path = await save_upload_file(profile_image)
-        else: 
-         image_path = None
-    # Catch Pydantic ValidationError here
     except ValidationError as e:
         errors = []
         for err in e.errors():
-            field   = err["loc"][-1] if err["loc"] else "unknown"
+            field = err["loc"][-1] if err["loc"] else "unknown"
             message = err["msg"].replace("Value error, ", "")
             errors.append({
-                "field"   : str(field),
-                "message" : message
+                "field": str(field),
+                "message": message
             })
-        # Raise clean HTTP exception
         raise HTTPException(
-            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail      = {
-                "status"  : "error",
-                "code"    : 422,
-                "message" : "Validation failed",
-                "errors"  : errors
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "status": "error",
+                "code": 422,
+                "message": "Validation failed",
+                "errors": errors
             }
         )
-    # Step 3: Register user
-    user = await UserService.register(data, db, image_path)
-    # Step 4: Send welcome email in background
+    user = await UserService.register(data, db)
     send_welcome_email_background(
         background_tasks,
-        email = user.email,
+        email=user.email,
     )
-    # Step 5: Check password strength
     strength = check_password_strength(password)
-    # Step 6: Return response
     return {
-        "status"           : "success",
-        "code"             :  200,
-        "message"          : "Registration successful",
+        "status": "success",
+        "code": 200,
+        "message": "Registration successful",
         "password_strength": strength,
-        "user"             : UserResponseSchema.model_validate(user)
+        "user": AuthUserResponseSchema.model_validate(user)
     }
-# Login Handler
-def login_handler(data : UserLoginSchema, db: Session = Depends(get_db)) -> TokenSchema:
-    # Catch Pydantic ValidationError
+
+
+def login_handler(data: UserLoginSchema, db: Session = Depends(get_db)) -> TokenSchema:
     try:
         result = UserService.login(
-            email    = data.email,
-            password = data.password,
-            db       = db
+            email=data.email,
+            password=data.password,
+            db=db
         )
     except ValidationError as e:
         errors = []
         for err in e.errors():
-            field   = err["loc"][-1] if err["loc"] else "unknown"
+            field = err["loc"][-1] if err["loc"] else "unknown"
             message = err["msg"].replace("Value error, ", "")
             errors.append({
-                "field"   : str(field),
-                "message" : message
+                "field": str(field),
+                "message": message
             })
         raise HTTPException(
-            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail      = {
-                "status"  : "error",
-                "code"    : 422,
-                "message" : "Validation failed",
-                "errors"  : errors
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "status": "error",
+                "code": 422,
+                "message": "Validation failed",
+                "errors": errors
             }
         )
     return TokenSchema(
-        access_token      = result["access_token"],
-        token_type        = "bearer",
-        user              = UserResponseSchema.model_validate(result["user"])
+        access_token=result["access_token"],
+        token_type="bearer",
+        user=AuthUserResponseSchema.model_validate(result["user"])
     )
+
+
+async def generate_plan_handler(
+    age: int = Form(...),
+    gender: Gender = Form(...),
+    height: float = Form(...),
+    height_unit: HeightUnit = Form(...),
+    weight: float = Form(...),
+    weight_unit: WeightUnit = Form(...),
+    physique: CurrentPhysique = Form(...),
+    goal: PrimaryGoal = Form(...),
+    timeline: TargetTimeline = Form(...),
+    body_focus: TargetBodyFocus = Form(...),
+    days_per_week: int = Form(...),
+    equipment: EquipmentAccess = Form(...),
+    injury: InjuryFilter = Form(InjuryFilter.NONE),
+    profile_image: Optional[UploadFile] = File(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        data = WorkoutRequest(
+            age=age,
+            gender=gender,
+            height=height,
+            height_unit=height_unit,
+            weight=weight,
+            weight_unit=weight_unit,
+            physique=physique,
+            goal=goal,
+            timeline=timeline,
+            body_focus=body_focus,
+            days_per_week=days_per_week,
+            equipment=equipment,
+            injury=injury,
+        )
+    except ValidationError as e:
+        errors = []
+        for err in e.errors():
+            field = err["loc"][-1] if err["loc"] else "unknown"
+            message = err["msg"].replace("Value error, ", "")
+            errors.append({
+                "field": str(field),
+                "message": message
+            })
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "status": "error",
+                "code": 422,
+                "message": "Validation failed",
+                "errors": errors
+            }
+        )
+
+    if profile_image and profile_image.filename:
+        image_path = await save_upload_file(profile_image)
+    else:
+        image_path = None
+
+    UserService.update_profile_from_workout_request(
+        current_user, data, db, image_path
+    )
+    return await _recommendation_service.generate_workout_plan(data)
