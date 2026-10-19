@@ -1,9 +1,39 @@
 import os
+import json
 import uuid
+import logging
 import aiofiles
+from typing import Any, Dict, List
 from fastapi import UploadFile, HTTPException, status
-from config import settings
+from config import settings, ROOT_DIR
+from exceptions.handler import (
+    AppBaseException,
+    ExerciseDatabaseNotFoundException,
+)
+
+logger = logging.getLogger("fitness_api")
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
+
+
+async def load_exercise_database() -> List[Dict[str, Any]]:
+    path = settings.EXERCISE_DB_PATH
+    if not os.path.isabs(path):
+        path = os.path.join(ROOT_DIR, path)
+    if not os.path.exists(path):
+        logger.error(f"Exercise database file missing: {path}")
+        raise ExerciseDatabaseNotFoundException(os.path.basename(path))
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except json.JSONDecodeError as e:
+        logger.error(f"Invalid JSON format in exercise database: {e}")
+        raise AppBaseException(
+            message="Exercise database corrupted or invalid JSON format.",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            code="CORRUPTED_DATABASE",
+        )
+
+
 async def save_upload_file(file: UploadFile = None, subfolder: str = "profiles") -> str | None:
     # Allow null image
     if not file or not file.filename:

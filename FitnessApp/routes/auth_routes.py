@@ -11,7 +11,7 @@ router.add_api_route(
     methods  = ["POST"],
     summary  = "Register new user"
 )
-# Login Route
+# Login Route   
 router.add_api_route(
     path     = "/login",
     endpoint = login_handler,
