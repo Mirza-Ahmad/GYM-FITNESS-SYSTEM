@@ -1,10 +1,10 @@
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from groq import Groq, APIError, APIConnectionError, APIStatusError
-from models.users import User
+from models.users import User, WorkoutPlan, FitnessLevel
 from models.schemas import UserRegisterSchema, WorkoutRequest
 from auth.password import hash_password, verify_password
 from auth.jwt_handler import create_access_token
@@ -15,44 +15,88 @@ from exceptions.handler import (
     LLMServiceException,
     MalformedLLMOutputException,
 )
+
 logger = logging.getLogger("fitness_api")
+
+FITNESS_LEVEL_DIFFICULTY_MAP: Dict[FitnessLevel, Set[str]] = {
+    FitnessLevel.LEVEL_1: {"Very Easy", "Easy"},
+    FitnessLevel.LEVEL_2: {"Very Easy", "Easy"},
+    FitnessLevel.LEVEL_3: {"Very Easy", "Easy", "Moderate"},
+    FitnessLevel.LEVEL_4: {"Easy", "Moderate", "Hard"},
+    FitnessLevel.LEVEL_5: {"Easy", "Moderate", "Hard", "Very Hard"},
+    FitnessLevel.LEVEL_6: {"Moderate", "Hard", "Very Hard"},
+}
+
+
+def filter_exercises_by_fitness_level(
+    exercises: List[Dict[str, Any]], fitness_level: FitnessLevel
+) -> List[Dict[str, Any]]:
+    allowed = FITNESS_LEVEL_DIFFICULTY_MAP[fitness_level]
+    return [
+        ex
+        for ex in exercises
+        if ex.get("difficulty") in allowed
+    ]
+
+
+def attach_muscle_groups(
+    plan: List[Dict[str, Any]], catalog: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    by_name = {
+        item["name"]: item.get("primary_body_parts") or []
+        for item in catalog
+        if isinstance(item, dict) and item.get("name")
+    }
+    for day in plan:
+        if not isinstance(day, dict):
+            continue
+        exercises = day.get("exercises") or []
+        for exercise in exercises:
+            if not isinstance(exercise, dict):
+                continue
+            name = exercise.get("name")
+            exercise["muscle_group"] = list(by_name.get(name, []))
+    return plan
+
+
 class UserService:
-    @staticmethod
+ @staticmethod
     async def register(data: UserRegisterSchema, db: Session) -> User:
-        existing_user = db.query(User).filter(User.email == data.email).first()
-        if existing_user:
-            raise HTTPException(
+  existing_user = db.query(User).filter(User.email == data.email).first()
+  if existing_user:
+      raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This email is already registered.",
-            )
-        new_user = User(
+      )
+  new_user = User(
             email=data.email,
             hashed_password=hash_password(data.password),
-        )
-        db.add(new_user)
-        db.commit()
-        db.refresh(new_user)
-        return new_user
+  )
+  db.add(new_user)
+  db.commit()
+  db.refresh(new_user)
+  return new_user
 
-    @staticmethod
+ @staticmethod
     def login(email: str, password: str, db: Session) -> dict:
-        user = db.query(User).filter(User.email == email).first()
-        if not user or not verify_password(password, user.hashed_password):
-            raise HTTPException(
+  user = db.query(User).filter(User.email == email).first()
+  if not user or not verify_password(password, user.hashed_password):
+     raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password",
-            )
-        if not user.is_active:
-            raise HTTPException(
+      )
+  if not user.is_active:
+      raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Your account has been deactivated",
-            )
-        token = create_access_token({"sub": str(user.id)})
-        return {
+      )
+  token = create_access_token({"sub": str(user.id)})
+  return {
             "access_token": token,
             "token_type": "bearer",
             "user": user,
         }
+
     @staticmethod
     def update_profile_from_workout_request(
         user: User,
@@ -64,8 +108,11 @@ class UserService:
         user.gender = data.gender
         user.height_cm = data.height_cm
         user.height_unit = data.height_unit
-        user.weight_kg = data.weight_kg
-        user.weight_unit = data.weight_unit
+        user.current_weight_kg = data.current_weight_kg
+        user.current_weight_unit = data.current_weight_unit
+        user.target_weight_kg = data.target_weight_kg
+        user.target_weight_unit = data.target_weight_unit
+        user.fitness_level = data.fitness_level
         user.physique = data.physique
         user.goal = data.goal
         user.timeline = data.timeline
@@ -79,7 +126,21 @@ class UserService:
         db.commit()
         db.refresh(user)
         return user
-        
+
+    @staticmethod
+    def save_workout_plan(
+        user: User, plan: List[Dict[str, Any]], db: Session
+    ) -> WorkoutPlan:
+        row = WorkoutPlan(
+            user_id=user.id,
+            plan_json=json.dumps(plan),
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+
 class RecommendationService:
     def __init__(self):
         if not settings.GROQ_API_KEY:
@@ -95,7 +156,16 @@ class RecommendationService:
         self, profile: WorkoutRequest
     ) -> List[Dict[str, Any]]:
         raw_db = await load_exercise_database()
-        exercise_db_str = json.dumps(raw_db, indent=2)
+        filtered_db = filter_exercises_by_fitness_level(
+            raw_db, profile.fitness_level
+        )
+        if not filtered_db:
+            raise AppBaseException(
+                message="No exercises match the selected fitness level difficulty.",
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                code="EMPTY_EXERCISE_CATALOG",
+            )
+        exercise_db_str = json.dumps(filtered_db, indent=2)
         injuries_str = profile.injury.value
         total_days = profile.total_days
         system_prompt = f"""
@@ -111,6 +181,7 @@ CRITICAL JSON FORMATTING RULES:
 - "sets": INTEGER (e.g., 3)
 - "reps_or_duration": STRING consisting of ONE single number followed by "reps" or "secs" (e.g. "12 reps" or "45 secs"). STRICTLY DO NOT USE RANGES like "8-10 reps" or "30-40 secs".
 - "rest_period": INTEGER (Rest duration in seconds, e.g., 60 or 90)
+- "muscle_group": ARRAY of strings (primary muscles for the exercise from the database; may be empty list)
 TARGET JSON SCHEMA:
 [
   {{
@@ -121,25 +192,29 @@ TARGET JSON SCHEMA:
         "name": "Cat-Cow Stretch",
         "sets": 2,
         "reps_or_duration": "45 secs",
-        "rest_period": 30
+        "rest_period": 30,
+        "muscle_group": ["Spine", "Core"]
       }},
       {{
         "name": "Push-ups",
         "sets": 3,
         "reps_or_duration": "12 reps",
-        "rest_period": 60
+        "rest_period": 60,
+        "muscle_group": ["Chest", "Shoulders", "Triceps"]
       }},
       {{
         "name": "Dumbbell Shoulder Press",
         "sets": 3,
         "reps_or_duration": "10 reps",
-        "rest_period": 60
+        "rest_period": 60,
+        "muscle_group": ["Shoulders"]
       }},
       {{
         "name": "Child’s Pose to Cobra",
         "sets": 2,
         "reps_or_duration": "30 secs",
-        "rest_period": 30
+        "rest_period": 30,
+        "muscle_group": ["Spine", "Core"]
       }}
     ]
   }},
@@ -158,7 +233,7 @@ EXERCISE FILTERING RULES:
    - MIDDLE: 3-4 Main exercises targeted to the day's primary muscle groups and focus.
    - END: 1-2 Cool-down exercises (e.g., "Child’s Pose to Cobra", "90/90 Hip Switches", "Bird-Dog") for flexibility and decompression.
 4. BODY FOCUS: Match selected main exercises to user preference ('{profile.body_focus.value}').
-5. DIFFICULTY & EQUIPMENT: Match experience and available equipment ({profile.equipment.value}).
+5. EQUIPMENT: Match available equipment ({profile.equipment.value}). Exercise difficulty has already been filtered to the user's fitness level; do not pick exercises outside the provided database.
 6. INJURY FILTERING: Exclude high/moderate impact exercises if joint restrictions are specified ({injuries_str}).
 
 JSON EXERCISE DATABASE:
@@ -167,7 +242,8 @@ JSON EXERCISE DATABASE:
         user_prompt = f"""
 Generate the complete {total_days}-day JSON workout plan for this profile:
 - Age: {profile.age} | Gender: {profile.gender.value}
-- Height: {profile.height_cm} cm | Weight: {profile.weight_kg} kg | BMI: {profile.bmi}
+- Height: {profile.height_cm} cm | Current Weight: {profile.current_weight_kg} kg | Target Weight: {profile.target_weight_kg} kg | BMI: {profile.bmi}
+- Fitness Level: {profile.fitness_level.value}
 - Current Physique: {profile.physique.value}
 - Goal: {profile.goal.value}
 - Timeline: {profile.timeline.value} ({total_days} total days)
@@ -206,7 +282,7 @@ Generate the complete {total_days}-day JSON workout plan for this profile:
         if content.endswith("```"):
             content = content[:-3]
         try:
-            return json.loads(content.strip())
+            plan = json.loads(content.strip())
         except json.JSONDecodeError:
             logger.error(
                 f"Failed to parse LLM JSON response. Output snippet: {content[:200]}..."
@@ -214,3 +290,8 @@ Generate the complete {total_days}-day JSON workout plan for this profile:
             raise MalformedLLMOutputException(
                 message="AI service produced an unparseable response format. Please resubmit."
             )
+        if not isinstance(plan, list):
+            raise MalformedLLMOutputException(
+                message="AI service produced an unparseable response format. Please resubmit."
+            )
+        return attach_muscle_groups(plan, filtered_db)

@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, field_validator, model_validator, Field, ConfigDict
-from typing import Optional
+from typing import Optional, Any, List, Dict
 from datetime import datetime
 import re
 from .users import (
@@ -12,6 +12,7 @@ from .users import (
     InjuryFilter,
     HeightUnit,
     WeightUnit,
+    FitnessLevel,
 )
 
 HEIGHT_CM_MIN = 120.0
@@ -130,14 +131,23 @@ class AuthUserResponseSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+def _to_weight_kg(weight: float, weight_unit: WeightUnit) -> float:
+    if weight_unit == WeightUnit.lbs:
+        return weight / LBS_TO_KG
+    return weight
+
+
 class WorkoutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     age: int = Field(..., ge=14, le=80)
     gender: Gender
     height: float
     height_unit: HeightUnit
-    weight: float
-    weight_unit: WeightUnit
+    current_weight: float
+    current_weight_unit: WeightUnit
+    target_weight: float
+    target_weight_unit: WeightUnit
+    fitness_level: FitnessLevel
     physique: CurrentPhysique
     goal: PrimaryGoal
     timeline: TargetTimeline
@@ -146,7 +156,8 @@ class WorkoutRequest(BaseModel):
     equipment: EquipmentAccess
     injury: InjuryFilter = InjuryFilter.NONE
     height_cm: Optional[float] = None
-    weight_kg: Optional[float] = None
+    current_weight_kg: Optional[float] = None
+    target_weight_kg: Optional[float] = None
 
     @model_validator(mode="after")
     def convert_and_validate_measurements(self):
@@ -155,29 +166,35 @@ class WorkoutRequest(BaseModel):
         else:
             height_cm = self.height
 
-        if self.weight_unit == WeightUnit.lbs:
-            weight_kg = self.weight / LBS_TO_KG
-        else:
-            weight_kg = self.weight
+        current_weight_kg = _to_weight_kg(self.current_weight, self.current_weight_unit)
+        target_weight_kg = _to_weight_kg(self.target_weight, self.target_weight_unit)
 
         if not (HEIGHT_CM_MIN <= height_cm <= HEIGHT_CM_MAX):
             raise ValueError(
                 f"Height must be between {HEIGHT_CM_MIN} and {HEIGHT_CM_MAX} cm "
                 f"(or equivalent in inches) after conversion"
             )
-        if not (WEIGHT_KG_MIN <= weight_kg <= WEIGHT_KG_MAX):
+        if not (WEIGHT_KG_MIN <= current_weight_kg <= WEIGHT_KG_MAX):
             raise ValueError(
-                f"Weight must be between {WEIGHT_KG_MIN} and {WEIGHT_KG_MAX} kg "
+                f"Current weight must be between {WEIGHT_KG_MIN} and {WEIGHT_KG_MAX} kg "
+                f"(or equivalent in lbs) after conversion"
+            )
+        if not (WEIGHT_KG_MIN <= target_weight_kg <= WEIGHT_KG_MAX):
+            raise ValueError(
+                f"Target weight must be between {WEIGHT_KG_MIN} and {WEIGHT_KG_MAX} kg "
                 f"(or equivalent in lbs) after conversion"
             )
 
         self.height_cm = round(height_cm, 2)
-        self.weight_kg = round(weight_kg, 2)
+        self.current_weight_kg = round(current_weight_kg, 2)
+        self.target_weight_kg = round(target_weight_kg, 2)
         return self
 
     @property
     def bmi(self) -> float:
-        return round(self.weight_kg / ((self.height_cm / 100.0) ** 2), 1)
+        return round(
+            self.current_weight_kg / ((self.height_cm / 100.0) ** 2), 1
+        )
 
     @property
     def total_days(self) -> int:
@@ -194,8 +211,11 @@ class UserResponseSchema(BaseModel):
     gender: Optional[Gender] = None
     height: Optional[float] = None
     height_unit: Optional[HeightUnit] = None
-    weight: Optional[float] = None
-    weight_unit: Optional[WeightUnit] = None
+    current_weight: Optional[float] = None
+    current_weight_unit: Optional[WeightUnit] = None
+    target_weight: Optional[float] = None
+    target_weight_unit: Optional[WeightUnit] = None
+    fitness_level: Optional[FitnessLevel] = None
     physique: Optional[CurrentPhysique] = None
     goal: Optional[PrimaryGoal] = None
     timeline: Optional[TargetTimeline] = None
@@ -216,8 +236,15 @@ class UserResponseSchema(BaseModel):
             gender=user.gender,
             height=display_height(user.height_cm, user.height_unit),
             height_unit=user.height_unit,
-            weight=display_weight(user.weight_kg, user.weight_unit),
-            weight_unit=user.weight_unit,
+            current_weight=display_weight(
+                user.current_weight_kg, user.current_weight_unit
+            ),
+            current_weight_unit=user.current_weight_unit,
+            target_weight=display_weight(
+                user.target_weight_kg, user.target_weight_unit
+            ),
+            target_weight_unit=user.target_weight_unit,
+            fitness_level=user.fitness_level,
             physique=user.physique,
             goal=user.goal,
             timeline=user.timeline,
@@ -232,3 +259,11 @@ class TokenSchema(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: AuthUserResponseSchema
+
+
+class WorkoutPlanResponse(BaseModel):
+    status: bool
+    message: str
+    code: int
+    exercises: List[Dict[str, Any]]
+    plan_id: int

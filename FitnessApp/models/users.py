@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Enum as SAEnum, Text
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Enum as SAEnum, Text, ForeignKey
 from sqlalchemy.sql import func
 from .database import Base
 import enum
@@ -19,11 +19,9 @@ class CurrentPhysique(str, enum.Enum):
 
 
 class PrimaryGoal(str, enum.Enum):
-    FAT_LOSS = "Fat Loss & Calorie Burn"
-    MUSCLE_GAIN = "Muscle Building & Hypertrophy"
-    RECOMPOSITION = "Body Recomposition"
-    ENDURANCE = "Stamina & Conditioning"
-    MOBILITY_HEALTH = "Mobility & Posture"
+    KEEP_FIT = "keep Fit"
+    LOSE_WEIGHT = "lose Weight"
+    BUILD_MUSCLE = "build Muscle"
 
 
 class TargetTimeline(str, enum.Enum):
@@ -67,6 +65,15 @@ class WeightUnit(str, enum.Enum):
     lbs = "lbs"
 
 
+class FitnessLevel(str, enum.Enum):
+    LEVEL_1 = "I easily get out of breath while walking up the stairs"
+    LEVEL_2 = "My heartbeat races after doing several jumping jacks"
+    LEVEL_3 = "Sometimes I do quick workouts to get my body moving"
+    LEVEL_4 = "I exercise regularly at least 1-2 times a week"
+    LEVEL_5 = "Fitness is an essential part of my life"
+    LEVEL_6 = "Fitness is just a piece of cake for me"
+
+
 class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
@@ -76,8 +83,11 @@ class User(Base):
     gender = Column(SAEnum(Gender), nullable=True)
     height_cm = Column(Float, nullable=True)
     height_unit = Column(SAEnum(HeightUnit), nullable=True)
-    weight_kg = Column(Float, nullable=True)
-    weight_unit = Column(SAEnum(WeightUnit), nullable=True)
+    current_weight_kg = Column(Float, nullable=True)
+    current_weight_unit = Column(SAEnum(WeightUnit), nullable=True)
+    target_weight_kg = Column(Float, nullable=True)
+    target_weight_unit = Column(SAEnum(WeightUnit), nullable=True)
+    fitness_level = Column(SAEnum(FitnessLevel), nullable=True)
     physique = Column(SAEnum(CurrentPhysique), nullable=True)
     goal = Column(SAEnum(PrimaryGoal), nullable=True)
     timeline = Column(SAEnum(TargetTimeline), nullable=True)
@@ -89,3 +99,11 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
+class WorkoutPlan(Base):
+    __tablename__ = "workout_plans"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    plan_json = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends
-from typing import Any, Dict, List
-from models.schemas import UserResponseSchema, display_height, display_weight
+from models.schemas import UserResponseSchema, WorkoutPlanResponse, display_height, display_weight
 from models.users import User
 from auth.dependencies import get_current_user
 from handlers.auth_handlers import generate_plan_handler
@@ -19,10 +18,27 @@ def get_dashboard(current_user: User = Depends(get_current_user)):
         "goal": current_user.goal.value if current_user.goal else None,
         "physique": current_user.physique.value if current_user.physique else None,
         "body_focus": current_user.body_focus.value if current_user.body_focus else None,
+        "fitness_level": (
+            current_user.fitness_level.value if current_user.fitness_level else None
+        ),
         "height": display_height(current_user.height_cm, current_user.height_unit),
         "height_unit": current_user.height_unit.value if current_user.height_unit else None,
-        "weight": display_weight(current_user.weight_kg, current_user.weight_unit),
-        "weight_unit": current_user.weight_unit.value if current_user.weight_unit else None,
+        "current_weight": display_weight(
+            current_user.current_weight_kg, current_user.current_weight_unit
+        ),
+        "current_weight_unit": (
+            current_user.current_weight_unit.value
+            if current_user.current_weight_unit
+            else None
+        ),
+        "target_weight": display_weight(
+            current_user.target_weight_kg, current_user.target_weight_unit
+        ),
+        "target_weight_unit": (
+            current_user.target_weight_unit.value
+            if current_user.target_weight_unit
+            else None
+        ),
         "profile_image": current_user.profile_image,
     }
 plan_router.add_api_route(
@@ -30,5 +46,5 @@ plan_router.add_api_route(
     endpoint=generate_plan_handler,
     methods=["POST"],
     summary="Generate workout plan",
-    response_model=List[Dict[str, Any]],
+    response_model=WorkoutPlanResponse,
 )

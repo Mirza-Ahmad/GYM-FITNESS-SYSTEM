@@ -1,4 +1,5 @@
 from fastapi import Depends, UploadFile, File, Form, BackgroundTasks, HTTPException, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
 from typing import Optional
@@ -22,11 +23,13 @@ from models.users import (
     InjuryFilter,
     HeightUnit,
     WeightUnit,
+    FitnessLevel,
 )
 from services.user_service import UserService, RecommendationService
 from utils.file_handler import save_upload_file
 from utils.email_sender import send_welcome_email_background
 from auth.dependencies import get_current_user
+from exceptions.handler import AppBaseException
 
 _recommendation_service = RecommendationService()
 
@@ -112,8 +115,11 @@ async def generate_plan_handler(
     gender: Gender = Form(...),
     height: float = Form(...),
     height_unit: HeightUnit = Form(...),
-    weight: float = Form(...),
-    weight_unit: WeightUnit = Form(...),
+    current_weight: float = Form(...),
+    current_weight_unit: WeightUnit = Form(...),
+    target_weight: float = Form(...),
+    target_weight_unit: WeightUnit = Form(...),
+    fitness_level: FitnessLevel = Form(...),
     physique: CurrentPhysique = Form(...),
     goal: PrimaryGoal = Form(...),
     timeline: TargetTimeline = Form(...),
@@ -121,7 +127,7 @@ async def generate_plan_handler(
     days_per_week: int = Form(...),
     equipment: EquipmentAccess = Form(...),
     injury: InjuryFilter = Form(InjuryFilter.NONE),
-    profile_image: Optional[UploadFile] = File(None),
+    profile_image: Optional[UploadFile] = File(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -131,8 +137,11 @@ async def generate_plan_handler(
             gender=gender,
             height=height,
             height_unit=height_unit,
-            weight=weight,
-            weight_unit=weight_unit,
+            current_weight=current_weight,
+            current_weight_unit=current_weight_unit,
+            target_weight=target_weight,
+            target_weight_unit=target_weight_unit,
+            fitness_level=fitness_level,
             physique=physique,
             goal=goal,
             timeline=timeline,
@@ -153,7 +162,7 @@ async def generate_plan_handler(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
-                "status": "error",
+                "status": False,
                 "code": 422,
                 "message": "Validation failed",
                 "errors": errors
@@ -168,4 +177,22 @@ async def generate_plan_handler(
     UserService.update_profile_from_workout_request(
         current_user, data, db, image_path
     )
-    return await _recommendation_service.generate_workout_plan(data)
+    try:
+        plan = await _recommendation_service.generate_workout_plan(data)
+        saved = UserService.save_workout_plan(current_user, plan, db)
+        return {
+            "status": True,
+            "message": "Plan generated successfully",
+            "code": 200,
+            "exercises": plan,
+            "plan_id": saved.id,
+        }
+    except AppBaseException as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "status": False,
+                "message": exc.message,
+                "code": exc.status_code,
+            },
+        )

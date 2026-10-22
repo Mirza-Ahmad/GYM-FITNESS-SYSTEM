@@ -5,6 +5,7 @@ from sqlalchemy.exc import SQLAlchemyError
 import os
 from config import settings
 from models.database import Base, engine
+import models.users  # noqa: F401 — register User / WorkoutPlan before create_all
 from middleware.cors_middleware import add_cors
 from exceptions.handler import (
     validation_exception_handler,
@@ -16,7 +17,6 @@ from exceptions.handler import (
 )
 from routes.auth_routes import router as auth_router
 from routes.user_routes import router as user_router, plan_router
-
 # Create Database Tables
 Base.metadata.create_all(bind=engine)
 # Create Upload Directory
@@ -50,8 +50,6 @@ app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads"
 app.include_router(auth_router)
 app.include_router(user_router)
 app.include_router(plan_router)
-
-
 # Health Check
 @app.get("/", tags=["Health"])
 def health_check():
