@@ -60,38 +60,38 @@ def attach_muscle_groups(
 
 
 class UserService:
- @staticmethod
+    @staticmethod
     async def register(data: UserRegisterSchema, db: Session) -> User:
-  existing_user = db.query(User).filter(User.email == data.email).first()
-  if existing_user:
-      raise HTTPException(
+        existing_user = db.query(User).filter(User.email == data.email).first()
+        if existing_user:
+            raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This email is already registered.",
-      )
-  new_user = User(
+            )
+        new_user = User(
             email=data.email,
             hashed_password=hash_password(data.password),
-  )
-  db.add(new_user)
-  db.commit()
-  db.refresh(new_user)
-  return new_user
+        )
+        db.add(new_user)
+        db.commit()
+        db.refresh(new_user)
+        return new_user
 
- @staticmethod
+    @staticmethod
     def login(email: str, password: str, db: Session) -> dict:
-  user = db.query(User).filter(User.email == email).first()
-  if not user or not verify_password(password, user.hashed_password):
-     raise HTTPException(
+        user = db.query(User).filter(User.email == email).first()
+        if not user or not verify_password(password, user.hashed_password):
+            raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password",
-      )
-  if not user.is_active:
-      raise HTTPException(
+            )
+        if not user.is_active:
+            raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Your account has been deactivated",
-      )
-  token = create_access_token({"sub": str(user.id)})
-  return {
+            )
+        token = create_access_token({"sub": str(user.id)})
+        return {
             "access_token": token,
             "token_type": "bearer",
             "user": user,
