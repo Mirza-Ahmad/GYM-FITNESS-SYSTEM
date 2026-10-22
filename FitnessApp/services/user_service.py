@@ -115,7 +115,6 @@ class UserService:
         user.fitness_level = data.fitness_level
         user.physique = data.physique
         user.goal = data.goal
-        user.timeline = data.timeline
         user.body_focus = data.body_focus
         user.days_per_week = data.days_per_week
         user.equipment = data.equipment
@@ -167,86 +166,86 @@ class RecommendationService:
             )
         exercise_db_str = json.dumps(filtered_db, indent=2)
         injuries_str = profile.injury.value
-        total_days = profile.total_days
         system_prompt = f"""
 You are an expert Strength & Conditioning AI Coach.
-Your task is to structure an individualized workout plan in STRICT JSON FORMAT based on the provided exercise database.
+Your task is to evaluate the user's physique, age, BMI, and goals, determine an appropriate program duration (in total days), and output a complete individualized workout plan in STRICT JSON FORMAT.
+
+CRITICAL PROGRAM DURATION & EFFICIENCY RULE:
+- Do NOT ask the user for timeline duration. Evaluate physique ('{profile.physique.value}') and goal ('{profile.goal.value}') to decide total length (e.g. 14, 21, or 30 days max).
+- Output metadata fields: "total_program_days" and "estimated_weeks_to_goal".
+- Keep exercise objects compact without extra fluff to ensure the JSON does not get cut off.
+
 CRITICAL JSON FORMATTING RULES:
-1. Return ONLY a valid JSON array of day objects. Do NOT include any markdown codeblocks, prose, or setup text outside the JSON.
-2. Output entries for ALL {total_days} DAYS (day 1 through day {total_days}).
-3. "day" MUST be an integer (e.g. 1, 2, 3... {total_days}).
-4. For rest days, "exercises" MUST be an empty list `[]`.
-5. STRICT FIELD & DATA TYPES FOR EXERCISES:
-- "name": String (exact exercise name from JSON database)
-- "sets": INTEGER (e.g., 3)
-- "reps_or_duration": STRING consisting of ONE single number followed by "reps" or "secs" (e.g. "12 reps" or "45 secs"). STRICTLY DO NOT USE RANGES like "8-10 reps" or "30-40 secs".
-- "rest_period": INTEGER (Rest duration in seconds, e.g., 60 or 90)
-- "muscle_group": ARRAY of strings (primary muscles for the exercise from the database; may be empty list)
+1. Return ONLY a valid JSON object. Do NOT include markdown codeblocks or setup text outside the JSON.
+2. "day" MUST be an integer.
+3. For rest days, "exercises" MUST be `[]`.
+4. STRICT EXERCISE DATA FIELDS:
+   - "name": String (exact exercise name from database)
+   - "primary_body_parts": Array of strings (copied directly from database)
+   - "secondary_body_parts": Array of strings (copied directly from database)
+   - "sets": INTEGER
+   - "reps_or_duration": STRING consisting of ONE single number followed by "reps" or "secs" (e.g. "12 reps" or "45 secs"). STRICTLY NO RANGES.
+   - "rest_period": INTEGER
+
 TARGET JSON SCHEMA:
-[
-  {{
-    "day": 1,
-    "focus": "Upper Body Push",
-    "exercises": [
-      {{
-        "name": "Cat-Cow Stretch",
-        "sets": 2,
-        "reps_or_duration": "45 secs",
-        "rest_period": 30,
-        "muscle_group": ["Spine", "Core"]
-      }},
-      {{
-        "name": "Push-ups",
-        "sets": 3,
-        "reps_or_duration": "12 reps",
-        "rest_period": 60,
-        "muscle_group": ["Chest", "Shoulders", "Triceps"]
-      }},
-      {{
-        "name": "Dumbbell Shoulder Press",
-        "sets": 3,
-        "reps_or_duration": "10 reps",
-        "rest_period": 60,
-        "muscle_group": ["Shoulders"]
-      }},
-      {{
-        "name": "Child’s Pose to Cobra",
-        "sets": 2,
-        "reps_or_duration": "30 secs",
-        "rest_period": 30,
-        "muscle_group": ["Spine", "Core"]
-      }}
-    ]
+{{
+  "program_summary": {{
+    "total_program_days": 14,
+    "estimated_weeks_to_goal": 2,
+    "reasoning": "A 14-day progressive overload program designed to safely introduce exercise routines."
   }},
-  {{
-    "day": 2,
-    "focus": "Rest & Recovery",
-    "exercises": []
-  }}
-]
+  "schedule": [
+    {{
+      "day": 1,
+      "focus": "Upper Body Push",
+      "exercises": [
+        {{
+          "name": "Cat-Cow Stretch",
+          "primary_body_parts": ["Spine", "Upper Back"],
+          "secondary_body_parts": ["Neck"],
+          "sets": 2,
+          "reps_or_duration": "45 secs",
+          "rest_period": 30
+        }},
+        {{
+          "name": "Push-ups",
+          "primary_body_parts": ["Chest", "Shoulders", "Triceps"],
+          "secondary_body_parts": ["Core"],
+          "sets": 3,
+          "reps_or_duration": "12 reps",
+          "rest_period": 60
+        }}
+      ]
+    }},
+    {{
+      "day": 2,
+      "focus": "Rest & Recovery",
+      "exercises": []
+    }}
+  ]
+}}
 
 EXERCISE FILTERING RULES:
-1. STRICT EXCLUSIVITY: Select ONLY exercises from the provided JSON database. Do NOT introduce outside exercises.
-2. EXACT NAMES: Use exact 'name' attributes as written in the database.
-3. DAILY WORKOUT STRUCTURE (3 PHASES): Every active (non-rest) day MUST follow this exact sequential exercise sequence:
-   - START: 1-2 Warm-up exercises (e.g., "High Knees", "Jumping Jacks", "World's Greatest Stretch", "Cat-Cow Stretch") to prep joints and raise heart rate.
-   - MIDDLE: 3-4 Main exercises targeted to the day's primary muscle groups and focus.
-   - END: 1-2 Cool-down exercises (e.g., "Child’s Pose to Cobra", "90/90 Hip Switches", "Bird-Dog") for flexibility and decompression.
+1. STRICT EXCLUSIVITY: Select ONLY exercises from the provided JSON database.
+2. EXACT NAMES & MUSCLES: Use exact 'name', 'primary_body_parts', and 'secondary_body_parts' from the database.
+3. DAILY WORKOUT STRUCTURE (3 PHASES): Every active day MUST follow:
+   - Warm-up (1-2 dynamic stretches/cardio)
+   - Main Exercises (3-4 primary compound/isolation movements)
+   - Cool-down (1-2 static stretches/mobility holds)
 4. BODY FOCUS: Match selected main exercises to user preference ('{profile.body_focus.value}').
-5. EQUIPMENT: Match available equipment ({profile.equipment.value}). Exercise difficulty has already been filtered to the user's fitness level; do not pick exercises outside the provided database.
-6. INJURY FILTERING: Exclude high/moderate impact exercises if joint restrictions are specified ({injuries_str}).
+5. EQUIPMENT & INJURIES: Match available equipment ({profile.equipment.value}) and filter restrictions ({injuries_str}).
 
 JSON EXERCISE DATABASE:
 {exercise_db_str}
 """
+
         user_prompt = f"""
-Generate the complete {total_days}-day JSON workout plan for this profile:
+Calculate optimal program duration and generate the complete JSON plan for this profile:
 - Age: {profile.age} | Gender: {profile.gender.value}
 - Height: {profile.height_cm} cm | Current Weight: {profile.current_weight_kg} kg | Target Weight: {profile.target_weight_kg} kg | BMI: {profile.bmi}
 - Fitness Level: {profile.fitness_level.value}
 - Current Physique: {profile.physique.value}
 - Goal: {profile.goal.value}
-- Timeline: {profile.timeline.value} ({total_days} total days)
 - Target Body Focus: {profile.body_focus.value}
 - Weekly Workout Frequency: {profile.days_per_week} days/week
 - Equipment Available: {profile.equipment.value}

@@ -24,14 +24,6 @@ class PrimaryGoal(str, enum.Enum):
     BUILD_MUSCLE = "build Muscle"
 
 
-class TargetTimeline(str, enum.Enum):
-    DAYS_7 = "7 Days"
-    DAYS_15 = "15 Days"
-    DAYS_30 = "30 Days"
-    DAYS_60 = "60 Days"
-    DAYS_90 = "90 Days"
-
-
 class TargetBodyFocus(str, enum.Enum):
     FULL_BODY = "Full Body (Balanced upper, lower, and core targeting)"
     UPPER_BODY = (
