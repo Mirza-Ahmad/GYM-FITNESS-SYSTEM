@@ -6,7 +6,6 @@ from .users import (
     Gender,
     CurrentPhysique,
     PrimaryGoal,
-    TargetTimeline,
     TargetBodyFocus,
     EquipmentAccess,
     InjuryFilter,
@@ -14,15 +13,12 @@ from .users import (
     WeightUnit,
     FitnessLevel,
 )
-
 HEIGHT_CM_MIN = 120.0
 HEIGHT_CM_MAX = 250.0
 WEIGHT_KG_MIN = 30.0
 WEIGHT_KG_MAX = 200.0
 INCH_TO_CM = 2.54
 LBS_TO_KG = 2.20462
-
-
 def display_height(
     height_cm: Optional[float], height_unit: Optional[HeightUnit]
 ) -> Optional[float]:
@@ -32,7 +28,6 @@ def display_height(
         return round(height_cm / INCH_TO_CM, 2)
     return round(height_cm, 2)
 
-
 def display_weight(
     weight_kg: Optional[float], weight_unit: Optional[WeightUnit]
 ) -> Optional[float]:
@@ -41,7 +36,6 @@ def display_weight(
     if weight_unit == WeightUnit.lbs:
         return round(weight_kg * LBS_TO_KG, 2)
     return round(weight_kg, 2)
-
 
 def check_password_strength(password: str) -> str:
     """Returns password strength level"""
@@ -57,7 +51,6 @@ def check_password_strength(password: str) -> str:
         return "medium"
     else:
         return "weak"
-
 
 def validate_strong_password(password: str) -> str:
     errors = []
@@ -77,18 +70,15 @@ def validate_strong_password(password: str) -> str:
         raise ValueError(" | ".join(errors))
     return password
 
-
 class UserRegisterSchema(BaseModel):
     email: EmailStr
     password: str
-
     @field_validator("password")
     @classmethod
     def validate_password(cls, v):
         if not v or not v.strip():
             raise ValueError("Password is required")
         return validate_strong_password(v)
-
     @field_validator("email")
     @classmethod
     def validate_email(cls, v):
@@ -130,12 +120,10 @@ class AuthUserResponseSchema(BaseModel):
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
-
 def _to_weight_kg(weight: float, weight_unit: WeightUnit) -> float:
     if weight_unit == WeightUnit.lbs:
         return weight / LBS_TO_KG
     return weight
-
 
 class WorkoutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -150,7 +138,6 @@ class WorkoutRequest(BaseModel):
     fitness_level: FitnessLevel
     physique: CurrentPhysique
     goal: PrimaryGoal
-    timeline: TargetTimeline
     body_focus: TargetBodyFocus
     days_per_week: int = Field(..., ge=1, le=7)
     equipment: EquipmentAccess
@@ -184,7 +171,6 @@ class WorkoutRequest(BaseModel):
                 f"Target weight must be between {WEIGHT_KG_MIN} and {WEIGHT_KG_MAX} kg "
                 f"(or equivalent in lbs) after conversion"
             )
-
         self.height_cm = round(height_cm, 2)
         self.current_weight_kg = round(current_weight_kg, 2)
         self.target_weight_kg = round(target_weight_kg, 2)
@@ -200,7 +186,6 @@ class WorkoutRequest(BaseModel):
     def total_days(self) -> int:
         match = re.search(r"\d+", self.timeline.value)
         return int(match.group()) if match else 30
-
 
 class UserResponseSchema(BaseModel):
     email: str
@@ -218,7 +203,6 @@ class UserResponseSchema(BaseModel):
     fitness_level: Optional[FitnessLevel] = None
     physique: Optional[CurrentPhysique] = None
     goal: Optional[PrimaryGoal] = None
-    timeline: Optional[TargetTimeline] = None
     body_focus: Optional[TargetBodyFocus] = None
     days_per_week: Optional[int] = None
     equipment: Optional[EquipmentAccess] = None
@@ -254,16 +238,24 @@ class UserResponseSchema(BaseModel):
             injuries=user.injuries,
         )
 
-
 class TokenSchema(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: AuthUserResponseSchema
 
+class CompleteDayRequest(BaseModel):
+    plan_id: int
+    completed_day: int
 
 class WorkoutPlanResponse(BaseModel):
     status: bool
     message: str
     code: int
-    exercises: List[Dict[str, Any]]
-    plan_id: int
+    program_summary: Dict[str, Any]
+    schedule: List[Dict[str, Any]]
+
+class UserPlansResponse(BaseModel):
+    status: bool
+    message: str
+    code: int
+    plans: List[Dict[str, Any]]

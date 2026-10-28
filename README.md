@@ -67,11 +67,11 @@ d:/TRU Motion Project/
     │   └── schemas.py                 # Pydantic schemas (UserRegister, UserLogin, Token, UserResponse, WorkoutRequest, display helpers)
     ├── routes/
     │   ├── auth_routes.py             # Authentication routes (/api/auth/register, /api/auth/login)
-    │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan)
+    │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan, POST /api/v1/complete-day, GET /api/v1/plans)
     ├── handlers/
-    │   └── auth_handlers.py           # Route logic handlers for registration, login, and generate-plan
+    │   └── auth_handlers.py           # Route logic handlers for registration, login, generate-plan, complete-day, and list-plans
     ├── services/
-    │   └── user_service.py            # Password hashing, JWT, database ops, profile upsert, and Groq recommendation service
+    │   └── user_service.py            # Password hashing, JWT, database ops, profile upsert, plan progress, and Groq recommendation service
     ├── utils/
     │   ├── file_handler.py            # Profile image uploads and exercise JSON database loader
     │   └── email_sender.py            # Configures fastapi-mail for background onboarding emails
@@ -89,7 +89,9 @@ d:/TRU Motion Project/
 - **`auth/jwt_handler.py`**: Handles creation and decoding of JWT access tokens.
 - **`auth/password.py`**: Provides bcrypt-based password hashing and verification.
 - **Registration**: Accepts email and password only; welcome email is still sent in the background. Profile image upload is handled on generate-plan (not register).
-- **`POST /api/v1/generate-plan`**: JWT-protected multipart endpoint for AI workout plans. Height/weight units (`cm`/`in`, `kg`/`lbs`) convert to cm/kg for BMI and Groq; single `injury` field; returns a JSON array of `{day, focus, exercises}`.
+- **`POST /api/v1/generate-plan`**: JWT-protected multipart endpoint for AI workout plans. Height/weight units (`cm`/`in`, `kg`/`lbs`) convert to cm/kg for BMI and Groq; single `injury` field. Response includes `program_summary` (`plan_name`, `major_muscles`, `days_completed`, `plan_id`, duration fields) and a `schedule` of days shaped as `{day, is_day_completed, total_reps, total_secs, focus, exercises}`.
+- **`POST /api/v1/complete-day`**: JWT-protected JSON endpoint (`plan_id`, `completed_day`) that marks one schedule day complete for the caller’s plan and updates `days_completed`.
+- **`GET /api/v1/plans`**: JWT-protected list of the latest 5 plans for the current user as `plans[]` items with outer `plan_id`, `program_summary`, and `schedule` (newest first).
 - **`/api/users/me` and `/api/users/dashboard`**: Return height/weight in the user’s preferred units via display helpers (canonical storage remains cm/kg).
 - **Swagger UI**: Available at `http://127.0.0.1:8000/docs` when the backend is running.
 #### exercise_scripts/Abs/abs.py
@@ -567,7 +569,9 @@ The progress and current status of system features are summarized below:
 - [x] **Profile Picture Storage**: Local file system upload and directory isolation (profile image accepted on generate-plan, not registration).
 - [x] **Background Email System**: Automated welcome emails sent via background tasks.
 - [x] **Slim Registration**: Registration accepts email and password only; auth user responses expose `email`, `is_active`, and `created_at`.
-- [x] **Authenticated AI Generate-Plan Endpoint**: JWT-protected `POST /api/v1/generate-plan` returns a multi-day workout plan array via Groq and `exercises_details.json`.
+- [x] **Authenticated AI Generate-Plan Endpoint**: JWT-protected `POST /api/v1/generate-plan` returns a multi-day workout plan via Groq and `exercises_details.json`, with `program_summary` and per-day schedule fields (`is_day_completed`, `total_reps`, `total_secs`).
+- [x] **Complete-Day Endpoint**: JWT-protected `POST /api/v1/complete-day` marks a plan day complete and updates `days_completed`.
+- [x] **List Plans Endpoint**: JWT-protected `GET /api/v1/plans` returns the latest 5 workout plans for the authenticated user (newest first).
 - [x] **Height/Weight Unit Conversion**: Accepts `cm`/`in` and `kg`/`lbs`, converts to cm/kg for BMI and LLM, and validates against canonical ranges.
 - [x] **Preferred-Unit Profile Display**: `/api/users/me` and `/api/users/dashboard` return height/weight in the user’s preferred units.
 - [x] **Skeleton Detection Engine**: High-fidelity MediaPipe vision pipeline setup.
@@ -664,4 +668,4 @@ Developers must strictly adhere to the following rules during modification and e
 45. **One-Arm Row Scoring**: Side view only. Gate on torso pitch `0°–45°` before scoring. Cycle **DOWN → UP → DOWN** and score on return to hang (and EOF / quit while `UP`). Remember hang with `POST_SETUP_HANG_FRAMES = 2` even during hinge-setup settle; leave-hang (or mid-pull catch-up once `setup_ready`) while `UNARMED` can enter `UP` for the first pull (arming never scores alone). Discard ROM `< MIN_ELBOW_RANGE = 30°`. Valid when depth latches (`ELBOW_DEPTH = 95°` × `DEPTH_CONFIRM_FRAMES = 2`), hang recovers (`max_elbow ≥ 150°`), and UP-phase torso pitch range `< PITCH_SWING_MAX = 22°` (pitch min/max reset and seeded on DOWN→UP; do not accumulate pitch during DOWN). Invalid faults may include `Insufficient depth`, `Fully extend your arm`, `Keep your torso still`, `Elbow too high at the top` (upper-arm angle above the shoulder–hip line, median-3, `≥ ELBOW_OVERPULL_MAX_DEG = 25°` for 2 frames during `UP`), `Stay hinged` (smoothed torso pitch `> TORSO_PITCH_MAX = 45°` for `HINGE_LOST_CONFIRM_FRAMES = 2` during `UP`), `Pull the weight slowly` (155°→95° pull `< PULL_TIME_MIN_MS = 300` on the raw median-3 elbow angle; separate from lowering), and/or `Lower the weight slowly` (95°→155° lowering `< 300 ms` on the raw median-3 elbow angle with interpolated timestamps). Rounded-back silhouette (`curve_score` with working-arm cutout; fail-open on unknown) is logged as `curve_max` during `UP` but does not Invalid until `CURVE_SCORING_ENABLED` and a calibrated `CURVE_SCORE_THRESHOLD` (do not copy good-morning `0.3824` without row-specific separation). Draw skeleton for shoulder/elbow/wrist/hip only (no knee/ankle). Analyze video at `DEFAULT_PROCESS_FPS = 15`; writer keeps input FPS. Smooth elbow/pitch with jump-cap → median → EMA; do not import torso scorers from front raise or good morning.
 46. **Generate-Plan Auth**: `POST /api/v1/generate-plan` must require a Bearer JWT resolved via `get_current_user`. Do not expose plan generation as a public unauthenticated route.
 47. **Height/Weight Units**: Convert inbound height/weight to cm/kg before BMI calculation and Groq prompts. On `/api/users/me` and `/api/users/dashboard`, return height/weight in the user’s preferred units (`cm`/`in`, `kg`/`lbs`) so display values match `height_unit` / `weight_unit`.
-48. **Generate-Plan Enum Strings**: Use the exact enum string values defined in `FitnessApp/models/users.py` for generate-plan form fields (for example `equipment` must be `None (Bodyweight)`, not `None`).
+48. **Generate-Plan Enum Strings**: Use the exact enum string values defined in `FitnessApp/models/users.py` for generate-plan form fields. Examples: `equipment` must be `None` (not `None (Bodyweight)`); `goal` must be one of `KEEP FIT`, `LOSE WEIGHT`, or `BUILD MUSCLE`; `physique` must not use Sedentary (that option was removed).

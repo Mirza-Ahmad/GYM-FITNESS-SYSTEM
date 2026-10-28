@@ -10,6 +10,7 @@ from models.schemas import (
     TokenSchema,
     AuthUserResponseSchema,
     WorkoutRequest,
+    CompleteDayRequest,
     check_password_strength,
 )
 from models.users import (
@@ -17,7 +18,6 @@ from models.users import (
     Gender,
     CurrentPhysique,
     PrimaryGoal,
-    TargetTimeline,
     TargetBodyFocus,
     EquipmentAccess,
     InjuryFilter,
@@ -122,7 +122,6 @@ async def generate_plan_handler(
     fitness_level: FitnessLevel = Form(...),
     physique: CurrentPhysique = Form(...),
     goal: PrimaryGoal = Form(...),
-    timeline: TargetTimeline = Form(...),
     body_focus: TargetBodyFocus = Form(...),
     days_per_week: int = Form(...),
     equipment: EquipmentAccess = Form(...),
@@ -144,7 +143,6 @@ async def generate_plan_handler(
             fitness_level=fitness_level,
             physique=physique,
             goal=goal,
-            timeline=timeline,
             body_focus=body_focus,
             days_per_week=days_per_week,
             equipment=equipment,
@@ -180,12 +178,16 @@ async def generate_plan_handler(
     try:
         plan = await _recommendation_service.generate_workout_plan(data)
         saved = UserService.save_workout_plan(current_user, plan, db)
+        program_summary = {
+            **plan["program_summary"],
+            "plan_id": saved.id,
+        }
         return {
             "status": True,
             "message": "Plan generated successfully",
             "code": 200,
-            "exercises": plan,
-            "plan_id": saved.id,
+            "program_summary": program_summary,
+            "schedule": plan["schedule"],
         }
     except AppBaseException as exc:
         return JSONResponse(
@@ -196,3 +198,33 @@ async def generate_plan_handler(
                 "code": exc.status_code,
             },
         )
+
+
+async def complete_day_handler(
+    data: CompleteDayRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    plan = UserService.mark_day_completed(
+        current_user, data.plan_id, data.completed_day, db
+    )
+    return {
+        "status": True,
+        "message": "Day marked as completed successfully",
+        "code": 200,
+        "program_summary": plan["program_summary"],
+        "schedule": plan["schedule"],
+    }
+
+
+def list_plans_handler(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    plans = UserService.list_user_workout_plans(current_user, db)
+    return {
+        "status": True,
+        "message": "Plans fetched successfully",
+        "code": 200,
+        "plans": plans,
+    }

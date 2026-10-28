@@ -1,8 +1,18 @@
 from fastapi import APIRouter, Depends
-from models.schemas import UserResponseSchema, WorkoutPlanResponse, display_height, display_weight
+from models.schemas import (
+    UserResponseSchema,
+    WorkoutPlanResponse,
+    UserPlansResponse,
+    display_height,
+    display_weight,
+)
 from models.users import User
 from auth.dependencies import get_current_user
-from handlers.auth_handlers import generate_plan_handler
+from handlers.auth_handlers import (
+    generate_plan_handler,
+    complete_day_handler,
+    list_plans_handler,
+)
 router = APIRouter(prefix="/api/users", tags=["Users"])
 plan_router = APIRouter(prefix="/api/v1", tags=["Recommendations"])
 @router.get("/me", response_model=UserResponseSchema, summary="Get current user profile")
@@ -47,4 +57,18 @@ plan_router.add_api_route(
     methods=["POST"],
     summary="Generate workout plan",
     response_model=WorkoutPlanResponse,
+)
+plan_router.add_api_route(
+    path="/complete-day",
+    endpoint=complete_day_handler,
+    methods=["POST"],
+    summary="Mark a workout plan day as completed",
+    response_model=WorkoutPlanResponse,
+)
+plan_router.add_api_route(
+    path="/plans",
+    endpoint=list_plans_handler,
+    methods=["GET"],
+    summary="List workout plans for the current user",
+    response_model=UserPlansResponse,
 )
