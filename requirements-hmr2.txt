@@ -1,0 +1,27 @@
+# HMR 2.0 / 4D-Humans inference env (Python 3.10).
+# Install: .\.venv_hmr2\Scripts\python.exe -m pip install -r requirements-hmr2.txt
+# Then:   .\.venv_hmr2\Scripts\python.exe -m pip install -e vendor\4D-Humans
+
+numpy>=1.23,<2
+opencv-python>=4.5
+scipy>=1.7
+Pillow>=9.0
+yacs
+einops
+timm
+webdataset
+dill
+pandas
+scikit-image
+pytorch-lightning>=1.8,<2.1
+smplx==0.1.28
+gdown
+tqdm
+pyyaml
+ultralytics>=8.0
+pyrender
+trimesh
+fastapi
+uvicorn[standard]
+python-multipart
+# chumpy: install from git clone with --no-build-isolation (PyPI/git pep517 often fails on Windows)

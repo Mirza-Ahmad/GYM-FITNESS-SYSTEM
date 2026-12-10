@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "n": 0,
+  "notes": "OLS tape ≈ a * predicted_cm + b per girth. Fit with tools/calibrate_hmr_measurements.py. Enable only after reviewing mae_raw/mae_cal (recommend N >= 10).",
+  "metrics": {
+    "waist": { "a": 1.0, "b": 0.0 },
+    "belly": { "a": 1.0, "b": 0.0 },
+    "chest": { "a": 1.0, "b": 0.0 },
+    "wrist": { "a": 1.0, "b": 0.0 },
+    "neck": { "a": 1.0, "b": 0.0 },
+    "thigh": { "a": 1.0, "b": 0.0 },
+    "hips": { "a": 1.0, "b": 0.0 },
+    "ankle": { "a": 1.0, "b": 0.0 },
+    "shoulder width": { "a": 1.0, "b": 0.0 },
+    "arm length": { "a": 1.0, "b": 0.0 }
+  }
+}
