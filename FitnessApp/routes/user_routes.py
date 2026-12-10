@@ -13,6 +13,16 @@ from handlers.auth_handlers import (
     complete_day_handler,
     list_plans_handler,
 )
+from handlers.physique_handlers import (
+    classify_physique_composition_handler,
+    # DISABLED: legacy MediaPipe classify-physique
+    # classify_physique_handler,
+    # get_physique_pose_guides,
+)
+from models.physique_schemas import (
+    CompositionPhysiqueResponse,
+    # PhysiqueClassifyResponse,  # DISABLED: legacy classify-physique
+)
 router = APIRouter(prefix="/api/users", tags=["Users"])
 plan_router = APIRouter(prefix="/api/v1", tags=["Recommendations"])
 @router.get("/me", response_model=UserResponseSchema, summary="Get current user profile")
@@ -71,4 +81,42 @@ plan_router.add_api_route(
     methods=["GET"],
     summary="List workout plans for the current user",
     response_model=UserPlansResponse,
+)
+# DISABLED: not part of HMR2 canonical_multiview composition product path
+# plan_router.add_api_route(
+#     path="/physique-pose-guides",
+#     endpoint=get_physique_pose_guides,
+#     methods=["GET"],
+#     summary="Front and side pose guide avatar URLs",
+# )
+# plan_router.add_api_route(
+#     path="/classify-physique",
+#     endpoint=classify_physique_handler,
+#     methods=["POST"],
+#     summary="Classify physique from front and side images",
+#     description=(
+#         "Upload a front photo (arms slightly away from the torso) and a side photo "
+#         "(arms held forward). Pose guide avatars: "
+#         "/uploads/physique_guides/front_pose_guide.png and "
+#         "/uploads/physique_guides/side_pose_guide.png "
+#         "(also via GET /api/v1/physique-pose-guides). "
+#         "Photos that fail main pose checks return 422 without a body-type category."
+#     ),
+#     response_model=PhysiqueClassifyResponse,
+# )
+# END DISABLED
+
+plan_router.add_api_route(
+    path="/classify-physique-composition",
+    endpoint=classify_physique_composition_handler,
+    methods=["POST"],
+    summary="Classify physique via Path C girths + Navy BFP + composition tree",
+    description=(
+        "Upload front and side photos plus height, weight, gender, and age. "
+        "Neck, waist, and hips come from Path C (canonical_multiview). "
+        "Body fat % is estimated with the US Navy equation; body_type uses "
+        "FFMI/FMI/WHtR only (no shoulder or chest proportion ratios). "
+        "BMI class is reported separately from body_type."
+    ),
+    response_model=CompositionPhysiqueResponse,
 )

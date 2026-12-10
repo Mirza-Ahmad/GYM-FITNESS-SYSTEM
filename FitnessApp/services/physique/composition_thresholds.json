@@ -1,0 +1,30 @@
+{
+  "provisional": true,
+  "notes": "Sex-specific cutoffs are scaffolding only. Replace after labeled validation. Not clinical or population-validated.",
+  "male": {
+    "HIGH_MUSCLE": 21.0,
+    "MEDIUM_MIN": 18.0,
+    "SKINNY_MUSCLE": 16.0,
+    "VERY_LOW_FAT": 3.5,
+    "LEAN_FMI": 5.0,
+    "HIGH_FAT": 6.5,
+    "LOW_MUSCLE_LEAN_FMI": 4.5,
+    "LOW_WHTR": 0.50,
+    "LEAN_WHTR": 0.50,
+    "HIGH_WHTR": 0.53,
+    "LOW_MUSCLE_LEAN_WHTR": 0.50
+  },
+  "female": {
+    "HIGH_MUSCLE": 18.0,
+    "MEDIUM_MIN": 15.0,
+    "SKINNY_MUSCLE": 13.5,
+    "VERY_LOW_FAT": 5.0,
+    "LEAN_FMI": 7.0,
+    "HIGH_FAT": 9.0,
+    "LOW_MUSCLE_LEAN_FMI": 6.5,
+    "LOW_WHTR": 0.50,
+    "LEAN_WHTR": 0.50,
+    "HIGH_WHTR": 0.53,
+    "LOW_MUSCLE_LEAN_WHTR": 0.50
+  }
+}
