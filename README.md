@@ -67,7 +67,7 @@ d:/TRU Motion Project/
     │   └── schemas.py                 # Pydantic schemas (UserRegister, UserLogin, Token, UserResponse, WorkoutRequest, display helpers)
     ├── routes/
     │   ├── auth_routes.py             # Authentication routes (/api/auth/register, /api/auth/login)
-    │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan, POST /api/v1/complete-day, GET /api/v1/plans)
+    │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan, POST /api/v1/complete-day, GET /api/v1/plans, POST /api/v1/classify-physique-composition, GET /api/v1/physique-mesh/{mesh_id}/{mesh_folder_name})
     ├── handlers/
     │   └── auth_handlers.py           # Route logic handlers for registration, login, generate-plan, complete-day, and list-plans
     ├── services/
@@ -91,7 +91,9 @@ d:/TRU Motion Project/
 - **Registration**: Accepts email and password only; welcome email is still sent in the background. Profile image upload is handled on generate-plan (not register).
 - **`POST /api/v1/generate-plan`**: JWT-protected multipart endpoint for AI workout plans. Height/weight units (`cm`/`in`, `kg`/`lbs`) convert to cm/kg for BMI and Groq; single `injury` field. Response includes `program_summary` (`plan_name`, `major_muscles`, `days_completed`, `plan_id`, duration fields) and a `schedule` of days shaped as `{day, is_day_completed, total_reps, total_secs, focus, exercises}`.
 - **`POST /api/v1/complete-day`**: JWT-protected JSON endpoint (`plan_id`, `completed_day`) that marks one schedule day complete for the caller’s plan and updates `days_completed`.
-- **`GET /api/v1/plans`**: JWT-protected list of the latest 5 plans for the current user as `plans[]` items with outer `plan_id`, `program_summary`, and `schedule` (newest first).
+- **`GET /api/v1/plans`**: JWT-protected list of the latest 5 plans for the current user as `plans[]` items with `program_summary` (including `plan_id` after `plan_name`) and `schedule` (newest first).
+- **`POST /api/v1/classify-physique-composition`**: JWT-protected multipart. Form: `front_image`, `side_image`, `height`, `height_unit`, `current_weight`, `current_weight_unit`, `gender`, `age`, `include_debug`. Path C girths + Navy BFP + composition `body_type`. With `include_debug=true`, returns `mesh_images` (`mesh_id`, `mesh_folder_name`).
+- **`GET /api/v1/physique-mesh/{mesh_id}/{mesh_folder_name}`**: JWT-protected download of Path C MeshLab assets. Use `mesh_images` from classify; product file is `mesh_measurements.zip`.
 - **`/api/users/me` and `/api/users/dashboard`**: Return height/weight in the user’s preferred units via display helpers (canonical storage remains cm/kg).
 - **Swagger UI**: Available at `http://127.0.0.1:8000/docs` when the backend is running.
 #### exercise_scripts/Abs/abs.py
@@ -221,6 +223,30 @@ uvicorn main:app --reload
 OpenAPI / Swagger UI: `http://127.0.0.1:8000/docs`
 
 Ensure `.env` includes `GROQ_API_KEY` (required for `POST /api/v1/generate-plan`).
+
+**Physique composition** (JWT required; server on `:8000`):
+
+```powershell
+curl.exe -s -X POST "http://127.0.0.1:8000/api/v1/classify-physique-composition" `
+  -H "Authorization: Bearer <token>" `
+  -F "front_image=@D:\TRU Motion Project\third_party\Live-Measurements-Api\front4.jpg" `
+  -F "side_image=@D:\TRU Motion Project\third_party\Live-Measurements-Api\side4.jpg" `
+  -F "height=182.88" `
+  -F "height_unit=cm" `
+  -F "current_weight=80" `
+  -F "current_weight_unit=kg" `
+  -F "gender=male" `
+  -F "age=29" `
+  -F "include_debug=true"
+```
+
+With `include_debug=true`, use `mesh_images.mesh_id` and `mesh_images.mesh_folder_name` from the response:
+
+```powershell
+curl.exe -s -L "http://127.0.0.1:8000/api/v1/physique-mesh/<mesh_id>/mesh_measurements.zip" `
+  -H "Authorization: Bearer <token>" `
+  -o mesh_measurements.zip
+```
 
 ### 3. Run Bicep Curl Analyzer — Image Mode
 
@@ -572,6 +598,8 @@ The progress and current status of system features are summarized below:
 - [x] **Authenticated AI Generate-Plan Endpoint**: JWT-protected `POST /api/v1/generate-plan` returns a multi-day workout plan via Groq and `exercises_details.json`, with `program_summary` and per-day schedule fields (`is_day_completed`, `total_reps`, `total_secs`).
 - [x] **Complete-Day Endpoint**: JWT-protected `POST /api/v1/complete-day` marks a plan day complete and updates `days_completed`.
 - [x] **List Plans Endpoint**: JWT-protected `GET /api/v1/plans` returns the latest 5 workout plans for the authenticated user (newest first).
+- [x] **Classify Physique Composition Endpoint**: JWT-protected `POST /api/v1/classify-physique-composition` returns composition `body_type` from Path C girths + Navy BFP; `include_debug=true` returns `mesh_images`.
+- [x] **Physique Mesh Download Endpoint**: JWT-protected `GET /api/v1/physique-mesh/{mesh_id}/{mesh_folder_name}` downloads Path C MeshLab assets (`mesh_measurements.zip`).
 - [x] **Height/Weight Unit Conversion**: Accepts `cm`/`in` and `kg`/`lbs`, converts to cm/kg for BMI and LLM, and validates against canonical ranges.
 - [x] **Preferred-Unit Profile Display**: `/api/users/me` and `/api/users/dashboard` return height/weight in the user’s preferred units.
 - [x] **Skeleton Detection Engine**: High-fidelity MediaPipe vision pipeline setup.
