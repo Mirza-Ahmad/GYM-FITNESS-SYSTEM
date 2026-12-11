@@ -1,14 +1,17 @@
+import os
 from typing import Optional
-
 from fastapi import Depends, File, Form, UploadFile, status, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 from auth.dependencies import get_current_user
 from models.database import get_db
 from models.users import User, Gender, HeightUnit, WeightUnit
 from models.physique_schemas import (
     CompositionPhysiqueInput,
     CompositionPhysiqueResponse,
+    MeshImagesSchema,
     # DISABLED: legacy MediaPipe classify-physique only
     # PhysiqueClassifyInput,
     # PhysiqueClassifyResponse,
@@ -23,12 +26,32 @@ from utils.file_handler import read_required_image_bytes
 # from services.physique.pose_gates import collect_hard_pose_errors
 from services.physique.composition_classifier import classify_composition_physique
 from services.physique.pathc_runner import PathCRunnerError, run_path_c_girths
-
+from services.physique.mesh_assets import (
+    MeshAssetInvalidError,
+    MeshAssetNotFoundError,
+    resolve_mesh_asset,
+)
 # DISABLED: legacy MediaPipe classify-physique helpers
 # _enricher: Optional[PhysiqueLLMEnricher] = None
 POSE_GUIDE_FRONT_URL = "/uploads/physique_guides/front_pose_guide.png"
 POSE_GUIDE_SIDE_URL = "/uploads/physique_guides/side_pose_guide.png"
+_MESH_FOLDER_NAME = "mesh_measurements.zip"
 
+
+def _mesh_images_from_debug_dir(debug_dir: Optional[str]) -> Optional[MeshImagesSchema]:
+    """Parse debug_viz/run_{mesh_id} into mesh_images for the client."""
+    if not debug_dir:
+        return None
+    base = os.path.basename(os.path.normpath(debug_dir))
+    if not base.startswith("run_") or len(base) <= 4:
+        return None
+    mesh_id = base[4:]
+    if not mesh_id:
+        return None
+    return MeshImagesSchema(
+        mesh_id=mesh_id,
+        mesh_folder_name=_MESH_FOLDER_NAME,
+    )
 
 # DISABLED: not part of HMR2 canonical_multiview composition product path
 async def get_physique_pose_guides():
@@ -226,4 +249,71 @@ async def classify_physique_composition_handler(
             girths.measurements_cm if include_debug else None
         ),
         path_c_debug_dir=(girths.debug_dir if include_debug else None),
+        mesh_images=(
+            _mesh_images_from_debug_dir(girths.debug_dir)
+            if include_debug
+            else None
+        ),
+    )
+
+def download_physique_mesh_handler(
+    mesh_id: str,
+    mesh_folder_name: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Stream a Path C MeshLab OBJ (or mesh_measurements.zip) from debug_viz/run_{mesh_id}."""
+    del current_user
+    try:
+        asset = resolve_mesh_asset(mesh_id, mesh_folder_name)
+    except MeshAssetInvalidError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "status": False,
+                "code": 400,
+                "message": "Invalid mesh asset",
+                "errors": [
+                    {
+                        "field": (
+                            "mesh_folder_name"
+                            if exc.code == "invalid_filename"
+                            else "mesh_id"
+                        ),
+                        "message": exc.code,
+                    }
+                ],
+            },
+        ) from exc
+    except MeshAssetNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "status": False,
+                "code": 404,
+                "message": "Mesh asset not found",
+                "errors": [
+                    {
+                        "field": "mesh_id",
+                        "message": exc.code,
+                    }
+                ],
+            },
+        ) from exc
+
+    background = None
+    if asset.cleanup_path:
+
+        def _cleanup(path: str = asset.cleanup_path) -> None:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+        background = BackgroundTask(_cleanup)
+
+    return FileResponse(
+        path=asset.path,
+        media_type=asset.media_type,
+        filename=asset.download_name,
+        background=background,
     )

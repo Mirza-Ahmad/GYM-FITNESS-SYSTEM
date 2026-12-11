@@ -15,6 +15,7 @@ from handlers.auth_handlers import (
 )
 from handlers.physique_handlers import (
     classify_physique_composition_handler,
+    download_physique_mesh_handler,
     # DISABLED: legacy MediaPipe classify-physique
     # classify_physique_handler,
     # get_physique_pose_guides,
@@ -119,4 +120,18 @@ plan_router.add_api_route(
         "BMI class is reported separately from body_type."
     ),
     response_model=CompositionPhysiqueResponse,
+)
+plan_router.add_api_route(
+    path="/physique-mesh/{mesh_id}/{mesh_folder_name}",
+    endpoint=download_physique_mesh_handler,
+    methods=["GET"],
+    summary="Download Path C MeshLab OBJ (or mesh_measurements.zip)",
+    description=(
+        "Stream a whitelisted MeshLab asset from debug_viz/run_{mesh_id}/. "
+        "Allowed mesh_folder_name values: 07_final_mesh_scaled.obj, "
+        "08c_measure_loops_scaled.obj, 08b_plane_loops_scaled.obj, "
+        "10_lengths_joints.obj, mesh_measurements.zip. "
+        "Use mesh_images.mesh_id and mesh_images.mesh_folder_name from "
+        "POST /classify-physique-composition with include_debug=true."
+    ),
 )

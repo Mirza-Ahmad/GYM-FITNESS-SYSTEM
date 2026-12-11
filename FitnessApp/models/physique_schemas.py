@@ -142,6 +142,13 @@ class CompositionPhysiqueInput(BaseModel):
         return self
 
 
+class MeshImagesSchema(BaseModel):
+    """Download identifiers for Path C MeshLab viewer assets."""
+
+    mesh_id: str
+    mesh_folder_name: str
+
+
 class CompositionPhysiqueResponse(BaseModel):
     status: bool = True
     message: str = "Composition physique classified successfully"
@@ -163,3 +170,4 @@ class CompositionPhysiqueResponse(BaseModel):
     limitations: List[str] = Field(default_factory=list)
     path_c_measurements_cm: Optional[Dict[str, Any]] = None
     path_c_debug_dir: Optional[str] = None
+    mesh_images: Optional[MeshImagesSchema] = None
