@@ -50,36 +50,48 @@ d:/TRU Motion Project/
 │       ├── __init__.py
 │       └── squat_analyzer.py          # Core squat tracking and visual analysis engine
 │
-└── FitnessApp/                        # FastAPI Backend
-    ├── main.py                        # Application entry point, configures exception handlers & routes
-    ├── config.py                      # Settings management using Pydantic Settings (loads from .env)
-    ├── .env                           # Environment variables for database, mail, secret keys, GROQ_API_KEY, EXERCISE_DB_PATH
-    ├── requirements.txt               # Python dependencies
-    ├── TruMotion.db                   # SQLite database file
-    ├── exercises_details.json         # Exercise catalog used for AI workout plan generation
-    ├── auth/
-    │   ├── dependencies.py            # Auth dependency injection (current user resolution)
-    │   ├── jwt_handler.py             # JWT token creation and decoding
-    │   └── password.py                # Password hashing and verification utilities
-    ├── models/
-    │   ├── database.py                # SQLAlchemy setup and session dependency (get_db)
-    │   ├── users.py                   # User SQLAlchemy model and enums (gender, physique, goal, timeline, body focus, equipment, injury, height/weight units)
-    │   └── schemas.py                 # Pydantic schemas (UserRegister, UserLogin, Token, UserResponse, WorkoutRequest, display helpers)
-    ├── routes/
-    │   ├── auth_routes.py             # Authentication routes (/api/auth/register, /api/auth/login)
-    │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan, POST /api/v1/complete-day, GET /api/v1/plans, POST /api/v1/classify-physique-composition, GET /api/v1/physique-mesh/{mesh_id}/{mesh_folder_name})
-    ├── handlers/
-    │   └── auth_handlers.py           # Route logic handlers for registration, login, generate-plan, complete-day, and list-plans
-    ├── services/
-    │   └── user_service.py            # Password hashing, JWT, database ops, profile upsert, plan progress, and Groq recommendation service
-    ├── utils/
-    │   ├── file_handler.py            # Profile image uploads and exercise JSON database loader
-    │   └── email_sender.py            # Configures fastapi-mail for background onboarding emails
-    ├── middleware/
-    │   └── cors_middleware.py         # Configures cross-origin resource sharing
-    ├── exceptions/
-    │   └── handler.py                 # Formats validation, database, and generic HTTP exceptions
-    └── uploads/                       # Uploaded user profile images (auto-created)
+├── FitnessApp/                        # FastAPI Backend
+│   ├── main.py                        # Application entry point, configures exception handlers & routes
+│   ├── config.py                      # Settings management using Pydantic Settings (loads from .env)
+│   ├── .env                           # Environment variables for database, mail, secret keys, GROQ_API_KEY, EXERCISE_DB_PATH
+│   ├── requirements.txt               # Python dependencies
+│   ├── TruMotion.db                   # SQLite database file
+│   ├── exercises_details.json         # Exercise catalog used for AI workout plan generation
+│   ├── auth/
+│   │   ├── dependencies.py            # Auth dependency injection (current user resolution)
+│   │   ├── jwt_handler.py             # JWT token creation and decoding
+│   │   └── password.py                # Password hashing and verification utilities
+│   ├── models/
+│   │   ├── database.py                # SQLAlchemy setup and session dependency (get_db)
+│   │   ├── users.py                   # User SQLAlchemy model and enums (gender, physique, goal, timeline, body focus, equipment, injury, height/weight units)
+│   │   ├── schemas.py                 # Pydantic schemas (UserRegister, UserLogin, Token, UserResponse, WorkoutRequest, display helpers)
+│   │   ├── physique_enums.py          # Composition / physique enums
+│   │   └── physique_schemas.py        # CompositionPhysiqueResponse, MeshImagesSchema
+│   ├── routes/
+│   │   ├── auth_routes.py             # Authentication routes (/api/auth/register, /api/auth/login)
+│   │   └── user_routes.py             # User profile/dashboard (/api/users/me, /api/users/dashboard) and plan_router (POST /api/v1/generate-plan, POST /api/v1/complete-day, GET /api/v1/plans, POST /api/v1/classify-physique-composition, GET /api/v1/physique-mesh/{mesh_id}/{mesh_folder_name})
+│   ├── handlers/
+│   │   ├── auth_handlers.py           # Route logic handlers for registration, login, generate-plan, complete-day, and list-plans
+│   │   └── physique_handlers.py       # classify-physique-composition + physique-mesh download
+│   ├── services/
+│   │   ├── user_service.py            # Password hashing, JWT, database ops, profile upsert, plan progress, and Groq recommendation service
+│   │   └── physique/
+│   │       ├── pathc_runner.py        # Path C subprocess (HMR2 venv)
+│   │       ├── navy_bfp.py            # US Navy body-fat %
+│   │       ├── composition_classifier.py  # body_type decision tree
+│   │       ├── composition_thresholds.py  # threshold loader
+│   │       ├── composition_thresholds.json
+│   │       └── mesh_assets.py         # mesh_id resolve + mesh_measurements.zip
+│   ├── utils/
+│   │   ├── file_handler.py            # Profile image uploads and exercise JSON database loader
+│   │   └── email_sender.py            # Configures fastapi-mail for background onboarding emails
+│   ├── middleware/
+│   │   └── cors_middleware.py         # Configures cross-origin resource sharing
+│   ├── exceptions/
+│   │   └── handler.py                 # Formats validation, database, and generic HTTP exceptions
+│   └── uploads/                       # Uploaded user profile images (auto-created)
+│
+└── third_party/Human-Body-Measurements-using-Computer-Vision/  # HMR2 Path C (canonical_multiview); invoked by pathc_runner
 ```
 ---
 ### Module Breakdown
